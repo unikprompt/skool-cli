@@ -158,7 +158,7 @@ skool send-chat-message --channel CHANNEL_ID -m "Hey!"
 - **Joins**: a new member is in.
 - **Departures**: a member is gone. Skool does not notify you of these.
 
-It also alerts you when it **cannot do its job**: the Skool session expired, the page changed, or reads keep failing. The watcher is **read-only**: it never approves, declines, invites, removes or messages anyone.
+It also alerts you when it **cannot do its job**: the Skool session expired, the page changed, or reads keep failing. The watcher **only reads and alerts**: it never approves, declines, invites, removes or messages anyone.
 
 ```bash
 # One-time setup
@@ -182,7 +182,8 @@ Useful options: `--lang es|en` (alert language), `--no-pending` (the account is 
 #### How it avoids false alarms
 
 - The **whole** member list is read, every page. A read only counts as complete if the end of the list was provably reached and the count matches what Skool reports.
-- A **departure** is announced only when a member is missing from two complete reads in a row (`--confirm-passes`). Partial or failed reads never count.
+- A **departure** is announced only when a member is missing from two complete reads in a row (`--confirm-passes`) that are at least 3 minutes apart. Partial or failed reads never count.
+- A pending request is forgotten only after two reads without it, so one empty answer from Skool does not make every request be announced again.
 - If half the group disappears in a single read, the read is treated as bad and you are told, instead of receiving dozens of fake departures.
 - An expired session shows Skool's public page, not an empty group: the watcher recognises it, alerts you, and keeps its member list untouched.
 - "No pending requests" is a valid starting point: the first request after an empty list is announced.
@@ -190,6 +191,10 @@ Useful options: `--lang es|en` (alert language), `--no-pending` (the account is 
 #### No lost or repeated alerts
 
 State lives in `~/.skool-cli/watch/<group>.json` (owner-only permissions, written atomically with a `.bak`). Each alert is saved to an outbox in the same write as the snapshot that produced it and removed only when Telegram accepts it. If Telegram is down or the program is killed, the alert goes out on the next pass. Delivery is at-least-once: in the worst case (a crash in the instant after Telegram accepts a message) one alert may arrive twice, never zero times.
+
+- **Telegram not configured yet:** at a terminal, alerts are printed. Unattended (launchd, cron, `--json`), they wait in the outbox and go out once you run `skool watch --setup-telegram`. `watch-service install` refuses to install until Telegram is configured.
+- If Telegram rejects the formatting of a message, it is sent again as plain text. An alert is only given up on after it has kept failing for 7 days.
+- If the state file cannot be saved (disk full, permissions), the pass stops before sending anything it could not record, and tells you.
 
 #### Failure alerts
 
@@ -201,7 +206,9 @@ State lives in `~/.skool-cli/watch/<group>.json` (owner-only permissions, writte
 | Working again | Once |
 | Session expires within 3 days (when Skool's cookie says so) | Once |
 
-If Telegram itself is unreachable the alerts wait in the outbox, and the log has the details: `~/.skool-cli/logs/watch-<group>.log`.
+| The watcher itself cannot run: damaged state file, a bad option or config file, a crash, a pass that hangs | Right away, then every 6 hours |
+
+If Telegram itself is unreachable the alerts wait in the outbox, and the log has the details: `~/.skool-cli/logs/watch-<group>.log`. Exit codes of `watch --once`: `0` read (even if degraded), `2` the member list could not be read or the state is damaged, `1` bad options, `3` the pass hung and was cancelled.
 
 #### Run it unattended on macOS (LaunchAgent)
 
@@ -224,8 +231,8 @@ Things to know:
 - If the daily summary stops arriving, the watcher is not running.
 - Logs: `~/.skool-cli/logs/watch-<group>.log` (one line per pass, rotated at 2 MB) and `watch-<group>.launchd.log` (crashes).
 - When the session expires you get a Telegram alert; run `skool login` again and the watcher recovers on its own.
-- The plist stores absolute paths to `node` and `skool-cli`. After upgrading Node or reinstalling skool-cli, run `install` again.
-- Chromium (`npx playwright install chromium`) must be installed for the same user: it is opened briefly, headless, when Skool's firewall asks for a fresh token.
+- The plist stores absolute paths to `node` and `skool-cli` (a stable path such as `/opt/homebrew/bin/node` is preferred over a versioned one). If either stops existing after an upgrade, launchd cannot start the watcher and **nothing can alert you**: `skool watch-service status` and `skool watch-doctor` check both paths, and the daily summary going quiet is the sign. Run `install` again after reinstalling Node or skool-cli.
+- Chromium (`npx playwright install chromium`) must be installed for the same user. Only when Skool's firewall challenges a request, the watcher opens Skool's home page in a headless browser for a few seconds (the page's own scripts run, as in any visit) to obtain a fresh firewall token. It does not click or submit anything.
 
 On Linux, run `skool watch -g my-community --once` from cron or a systemd timer.
 

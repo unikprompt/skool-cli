@@ -6,7 +6,8 @@
  * hang across a sleep, and a crashed pass is simply followed by the next.
  */
 
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 export interface LaunchAgentOptions {
   group: string;
@@ -102,4 +103,34 @@ ${envXml}
 </dict>
 </plist>
 `;
+}
+
+/**
+ * A path to the running node binary that survives upgrades. Node reports
+ * its own path with symlinks resolved (e.g. Homebrew's versioned Cellar
+ * folder, which disappears on `brew upgrade`). Prefer a symlink on PATH
+ * that points at the same binary.
+ */
+export function stableNodePath(execPath: string, pathEnv: string | undefined): string {
+  const dirs = [...(pathEnv ?? "").split(delimiter), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean);
+  for (const dir of dirs) {
+    const candidate = join(dir, "node");
+    try {
+      if (candidate !== execPath && existsSync(candidate) && realpathSync(candidate) === realpathSync(execPath)) {
+        return candidate;
+      }
+    } catch {
+      // Unreadable entry on PATH
+    }
+  }
+  return execPath;
+}
+
+/** The program and script paths a LaunchAgent plist would run, read back from its text. */
+export function plistProgramPaths(plist: string): string[] {
+  const block = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(plist);
+  if (!block) return [];
+  return [...block[1].matchAll(/<string>([^<]*)<\/string>/g)]
+    .slice(0, 2)
+    .map((m) => m[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
 }

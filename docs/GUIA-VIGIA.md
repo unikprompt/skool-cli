@@ -18,6 +18,8 @@ skool --version        # debe decir 2.3.0
 npx playwright install chromium
 ```
 
+Instalado así, el programa vive en esa carpeta: no la muevas ni la borres, y si la actualizas corre de nuevo `npm run build`.
+
 ## 2. Iniciar sesión en Skool (lo haces tú)
 
 ```bash
@@ -68,6 +70,8 @@ Desde ahí corre una pasada cada 5 minutos y al iniciar sesión en la Mac. Cada 
 
 Importante: solo corre con la Mac encendida, despierta y con tu sesión iniciada. Lo que pase mientras duerme se avisa en la primera pasada al despertar.
 
+El instalador no instala nada si Telegram no está configurado (paso 3). Si actualizas Node o reinstalas skool-cli, corre `install` otra vez: si la ruta guardada deja de existir, el vigía no puede arrancar ni avisar. `status` revisa esas rutas.
+
 Comprobar o quitar:
 
 ```bash
@@ -84,6 +88,7 @@ skool watch-service uninstall -g goldfx-digger-ea-2730
 | 🔴 Salida | Alguien ya no está, confirmado en dos lecturas completas seguidas (unos 10 minutos) |
 | 🔁 Cambio de nivel | Solo si el nivel está configurado (paso 9) |
 | ⚠️ El vigía no puede leer | Sesión vencida (al momento) o tres lecturas fallidas seguidas. Recuerda cada 6 horas |
+| ⚠️ El vigía está detenido, no arranca, falló o se quedó colgado | Al momento, y cada 6 horas mientras siga |
 | ✅ Volvió a leer | Cuando se recupera |
 | ⏳ La sesión vence pronto | Tres días antes, si Skool lo indica |
 | 📋 Resumen diario | Una vez al día |

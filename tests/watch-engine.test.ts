@@ -54,7 +54,17 @@ class Sim {
     this.minute += 5;
     const out = applyPass(
       this.state,
-      { now, members: null, pending: null, sessionExpiresAt: null, localDate: now.toISOString().slice(0, 10), localHour: now.getUTCHours(), ...input },
+      {
+        now,
+        members: null,
+        pending: null,
+        // As the real runner does: watching pending whenever a pending read is supplied
+        pendingWatched: input.pending != null ? true : undefined,
+        sessionExpiresAt: null,
+        localDate: now.toISOString().slice(0, 10),
+        localHour: now.getUTCHours(),
+        ...input,
+      },
       options
     );
     this.state = out.state;
@@ -151,6 +161,23 @@ describe("members: departures", () => {
     expect(sim.state.members.m3.missingPasses).toBeUndefined();
     // A later absence starts counting from zero
     expect(sim.pass({ members: membersRead([member(1), member(2)]) })).toEqual([]);
+  });
+
+  it("does not confirm a departure on two reads seconds apart", () => {
+    const sim = new Sim();
+    sim.pass({ members: membersRead(three) });
+    const gone = membersRead([member(1), member(2)]);
+    const t = at(100);
+    const quick = (seconds: number) => {
+      const now = new Date(t.getTime() + seconds * 1000);
+      const out = applyPass(sim.state, { now, members: gone, pending: null, sessionExpiresAt: null, localDate: "2026-12-14", localHour: 12 });
+      sim.state = out.state;
+      return out.events;
+    };
+    expect(quick(0)).toEqual([]);
+    expect(quick(2)).toEqual([]); // second complete read, but only 2 s later
+    expect(quick(30)).toEqual([]);
+    expect(types(quick(200))).toEqual(["member_left"]);
   });
 
   it("honours a stricter confirmation setting", () => {
@@ -255,11 +282,37 @@ describe("pending requests", () => {
     ]);
   });
 
-  it("forgets a request that was declined, and announces it again if it comes back", () => {
+  it("forgets a declined request after two reads, and announces it again if it comes back", () => {
     const sim = new Sim();
     sim.pass({ members: membersRead(two), pending: pendingRead([request(1)]) });
+    expect(sim.pass({ members: membersRead(two), pending: pendingRead([]) })).toEqual([]);
     expect(types(sim.pass({ members: membersRead(two), pending: pendingRead([]) }))).toEqual(["pending_gone"]);
     expect(types(sim.pass({ members: membersRead(two), pending: pendingRead([request(1)]) }))).toEqual(["pending_new"]);
+  });
+
+  it("one empty answer from the pending tab does not re-announce everybody", () => {
+    const sim = new Sim();
+    sim.pass({ members: membersRead(two), pending: pendingRead([request(1), request(2)]) });
+    expect(sim.pass({ members: membersRead(two), pending: pendingRead([]) })).toEqual([]); // hiccup
+    expect(sim.pass({ members: membersRead(two), pending: pendingRead([request(1), request(2)]) })).toEqual([]);
+    expect(sim.state.pending.p1.missingPasses).toBeUndefined();
+  });
+
+  it("turning pending watching off clears its failure, so summaries do not cry wolf", () => {
+    const sim = new Sim();
+    const failed = pendingRead([], { ok: false, complete: false, variant: null, problem: { kind: "pending_unavailable", detail: "x" } });
+    sim.pass({ members: membersRead(two), pending: pendingRead([request(1)]) });
+    for (let i = 0; i < 3; i++) sim.pass({ members: membersRead(two), pending: failed });
+    expect(sim.state.health.pending.alertedAt).not.toBeNull();
+
+    const events = sim.pass(
+      { members: membersRead(two), pending: null, pendingWatched: false, localDate: "2026-12-15", localHour: 10 },
+      { dailySummaryHour: 9 }
+    );
+    expect(events).toMatchObject([{ type: "daily_summary", healthy: true, pending: null }]);
+    const snap = buildSnapshot(sim.state, at(999));
+    expect(snap.counts.pending).toBeNull();
+    expect(snap.pending).toEqual([]);
   });
 
   it("keeps known requests when the pending read fails, so nothing repeats afterwards", () => {
@@ -324,6 +377,28 @@ describe("failure alerts", () => {
     expect(reminders).toBe(2);
   });
 
+  it("alerts at once when a failure streak turns into an expired session", () => {
+    const sim = new Sim();
+    sim.pass({ members: membersRead(two) });
+    for (let i = 0; i < 3; i++) sim.pass({ members: failedRead("blocked") }); // alerted: firewall
+    expect(sim.pass({ members: failedRead("blocked") })).toEqual([]);
+    const events = sim.pass({ members: failedRead("session_expired") });
+    expect(events).toMatchObject([{ type: "watch_failing", problem: { kind: "session_expired" }, reminder: false }]);
+    expect(sim.pass({ members: failedRead("session_expired") })).toEqual([]);
+  });
+
+  it("the daily summary only says 'failing' once the user has been alerted, not on a blip", () => {
+    const sim = new Sim();
+    const opts = { dailySummaryHour: 0 };
+    sim.pass({ members: membersRead(two), localDate: "2026-12-14" }, opts);
+    const blip = sim.pass({ members: failedRead("network"), localDate: "2026-12-15" }, opts);
+    expect(blip).toMatchObject([{ type: "daily_summary", healthy: true }]);
+    sim.pass({ members: failedRead("network"), localDate: "2026-12-15" }, opts);
+    sim.pass({ members: failedRead("network"), localDate: "2026-12-15" }, opts); // alerted now
+    const bad = sim.pass({ members: failedRead("network"), localDate: "2026-12-16" }, opts);
+    expect(bad).toMatchObject([{ type: "daily_summary", healthy: false }]);
+  });
+
   it("says so when it works again", () => {
     const sim = new Sim();
     sim.pass({ members: membersRead(two) });
@@ -361,6 +436,34 @@ describe("failure alerts", () => {
     // Far-off expiry: no warning
     const sim2 = new Sim();
     expect(types(sim2.pass({ members: membersRead(two), sessionExpiresAt: new Date(T0 + 30 * 86_400_000) }))).toEqual(["baseline"]);
+  });
+});
+
+describe("pending-only watching (membersHealthOnly)", () => {
+  const two = [member(1), member(2)];
+
+  it("never consumes member events, so a full watcher on the same state still announces them", () => {
+    const sim = new Sim();
+    sim.pass({ members: membersRead(two), pending: pendingRead([]) }); // full watcher: baseline
+    // The pending-only watcher happens to run first after a join and a departure
+    const three = [member(1), member(3)];
+    for (let i = 0; i < 3; i++) {
+      const events = sim.pass({ members: membersRead(three), membersHealthOnly: true, pending: pendingRead([]) });
+      expect(events).toEqual([]);
+    }
+    expect(Object.keys(sim.state.members)).toEqual(["m1", "m2"]);
+    // The full watcher still sees and announces both
+    expect(types(sim.pass({ members: membersRead(three), pending: pendingRead([]) }))).toEqual(["member_joined"]);
+    expect(types(sim.pass({ members: membersRead(three), pending: pendingRead([]) }))).toEqual(["member_left"]);
+  });
+
+  it("still reports that the member list cannot be read, and does not baseline", () => {
+    const sim = new Sim();
+    const events = sim.pass({ members: failedRead("session_expired"), membersHealthOnly: true });
+    expect(events).toMatchObject([{ type: "watch_failing", channel: "members" }]);
+    sim.pass({ members: membersRead(two), membersHealthOnly: true, pending: pendingRead([request(1)]) });
+    expect(sim.state.membersBaselinedAt).toBeNull();
+    expect(Object.keys(sim.state.pending)).toEqual(["p1"]);
   });
 });
 

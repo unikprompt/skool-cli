@@ -3,10 +3,12 @@ import { SkoolClient } from "../core/skool-client.js";
 import { loadTelegramConfig, sendTelegramMessage } from "../core/telegram.js";
 import { parseInterval } from "../core/interval.js";
 import {
-  archiveState,
+  clearDirectAlert,
   createFileLogger,
+  directAlertText,
   loadTierConfig,
   runPass,
+  sendDirectAlert,
   type PassReport,
 } from "../core/watch-runner.js";
 import { SNAPSHOT_SCHEMA_VERSION } from "../core/watch-engine.js";
@@ -62,6 +64,14 @@ export async function runWatchCommand(opts: WatchCliOptions, mode: WatchMode): P
   }
   const group = opts.group;
 
+  const lang: WatchLang = (opts.lang ?? process.env.SKOOL_WATCH_LANG) === "es" ? "es" : "en";
+  // With --json, stdout carries only JSON: human lines go to stderr
+  const echo = opts.json ? (line: string) => console.error(line) : (line: string) => console.log(line);
+  const log = createFileLogger(group, echo);
+  const telegram = loadTelegramConfig();
+  const send = telegram ? (text: string) => sendTelegramMessage(text, telegram) : null;
+  const alertDeps = { send, now: () => new Date(), log };
+
   let interval: number;
   let confirmPasses: number | undefined;
   let failThreshold: number | undefined;
@@ -72,42 +82,49 @@ export async function runWatchCommand(opts: WatchCliOptions, mode: WatchMode): P
     confirmPasses = intOption(opts.confirmPasses, "--confirm-passes", 2, 20);
     failThreshold = intOption(opts.failThreshold, "--fail-threshold", 1, 100);
     dailySummaryHour = intOption(opts.dailySummary, "--daily-summary", 0, 23);
+    if (opts.lang !== undefined && opts.lang !== "es" && opts.lang !== "en") {
+      throw new Error("--lang must be es or en.");
+    }
     tier = loadTierConfig(group);
   } catch (error) {
-    console.error((error as Error).message);
+    // Unattended, a bad option or config file would otherwise fail every
+    // five minutes with nobody watching: leave a trace and say so
+    const message = (error as Error).message;
+    console.error(message);
+    if (opts.once && !process.stdout.isTTY) {
+      log(`failed: configuration error: ${message}`);
+      await sendDirectAlert(group, "config", directAlertText(group, lang, "config", message), alertDeps);
+    }
     process.exit(1);
   }
 
-  const lang: WatchLang = (opts.lang ?? process.env.SKOOL_WATCH_LANG) === "es" ? "es" : "en";
-  // With --json, stdout carries only JSON: human lines go to stderr
-  const echo = opts.json ? (line: string) => console.error(line) : (line: string) => console.log(line);
-  const log = createFileLogger(group, echo);
-
-  if (opts.rebaseline) {
-    const archived = archiveState(group, new Date());
-    log(archived ? `rebaseline: previous state moved to ${archived}` : "rebaseline: no previous state");
-  }
-
-  const telegram = loadTelegramConfig();
   if (!telegram) {
-    log("telegram: not configured, alerts will only be printed here. Run: skool watch --setup-telegram");
+    log("telegram: not configured. Run: skool watch --setup-telegram");
   }
+  // A person at a terminal can read alerts on screen; unattended, they wait for Telegram
+  const printWhenNoTelegram = !telegram && Boolean(process.stdout.isTTY) && !opts.json;
 
   const client = new SkoolClient();
+  let rebaseline = Boolean(opts.rebaseline);
   const passOnce = async (): Promise<PassReport> => {
     const watchdog = setTimeout(() => {
       log(`failed: pass exceeded ${PASS_WATCHDOG_MS / 60000} minutes, exiting`);
-      process.exit(3);
+      void sendDirectAlert(group, "timeout", directAlertText(group, lang, "timeout"), alertDeps).finally(() =>
+        process.exit(3)
+      );
+      // Whatever happens to that alert, do not outlive it by long
+      setTimeout(() => process.exit(3), 20_000);
     }, PASS_WATCHDOG_MS);
     try {
-      return await runPass(
+      const report = await runPass(
         {
           fetchPage: (url) => client.fetchPageData(url),
           checkSession: () => client.checkSessionStatus(),
           getSessionInfo: () => client.getSessionInfo(),
-          send: telegram ? (text) => sendTelegramMessage(text, telegram) : null,
+          send,
           now: () => new Date(),
           log,
+          printWhenNoTelegram,
           print: (text) => echo(text),
         },
         {
@@ -116,6 +133,7 @@ export async function runWatchCommand(opts: WatchCliOptions, mode: WatchMode): P
           notifyMembers: mode.notifyMembers,
           lang,
           tier,
+          rebaseline,
           pass: {
             ...(confirmPasses !== undefined ? { confirmPasses } : {}),
             ...(failThreshold !== undefined ? { failThreshold } : {}),
@@ -123,29 +141,53 @@ export async function runWatchCommand(opts: WatchCliOptions, mode: WatchMode): P
           },
         }
       );
+      if (report.status !== "locked") rebaseline = false;
+      if (report.status !== "locked" && report.status !== "state_error") {
+        clearDirectAlert(group, "unexpected");
+        clearDirectAlert(group, "config");
+        clearDirectAlert(group, "timeout");
+      }
+      return report;
     } catch (error) {
-      // Unexpected: keep the watcher alive and leave a trace
+      // Unexpected (a bug, a full disk): leave a trace and tell the user,
+      // because nothing was saved that could count this as a failed pass
       const message = (error as Error).stack ?? String(error);
       log(`failed: unexpected error: ${message}`);
+      await sendDirectAlert(
+        group,
+        "unexpected",
+        directAlertText(group, lang, "unexpected", (error as Error).message ?? String(error)),
+        alertDeps
+      );
       return { status: "failed", events: [], snapshot: null, delivered: 0, queued: 0, detail: message };
     } finally {
-      clearTimeout(watchdog);
-      // The browser is only opened to refresh the firewall token: never keep it around
+      // The browser is only opened to refresh the firewall token: never keep
+      // it around. The watchdog stays armed until it is really closed.
       await client.close();
+      clearTimeout(watchdog);
     }
   };
 
-  const emitJson = (report: PassReport, pretty: boolean) => {
+  const toJson = (report: PassReport, pretty: boolean): string => {
     const doc = report.snapshot
       ? { ...report.snapshot, status: report.status, events: report.events }
       : { schemaVersion: SNAPSHOT_SCHEMA_VERSION, group, status: report.status, detail: report.detail, events: [] };
-    console.log(JSON.stringify(doc, null, pretty ? 2 : undefined));
+    return JSON.stringify(doc, null, pretty ? 2 : undefined);
   };
 
   if (opts.once) {
     const report = await passOnce();
-    if (opts.json) emitJson(report, true);
-    process.exit(exitCode(report));
+    let code = exitCode(report);
+    if (opts.rebaseline && report.status === "locked") {
+      console.error("Another pass is running, so nothing was rebaselined. Try again in a minute.");
+      code = 2;
+    }
+    if (opts.json) {
+      // Exit only after the pipe has taken the whole document: exiting right
+      // after a write truncates large outputs at the pipe buffer
+      await new Promise<void>((resolve) => process.stdout.write(`${toJson(report, true)}\n`, () => resolve()));
+    }
+    process.exit(code);
   }
 
   log(`watching ${group} every ${Math.round(interval / 60000)}m (log: ${logPath(group)}). Ctrl+C to stop.`);
@@ -160,7 +202,7 @@ export async function runWatchCommand(opts: WatchCliOptions, mode: WatchMode): P
 
   while (!stopping) {
     const report = await passOnce();
-    if (opts.json) emitJson(report, false);
+    if (opts.json) process.stdout.write(`${toJson(report, false)}\n`);
     if (stopping) break;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, interval);

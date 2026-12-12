@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,10 +12,12 @@ import {
   launchAgentLabel,
   launchAgentPath,
   launchdLogPath,
+  plistProgramPaths,
+  stableNodePath,
   type LaunchAgentOptions,
 } from "../core/launchd.js";
-import { loadTelegramConfig } from "../core/telegram.js";
-import { logPath } from "../core/watch-state.js";
+import { hasTelegramConfigOnDisk } from "../core/telegram.js";
+import { CorruptStateError, loadState, logPath } from "../core/watch-state.js";
 
 interface ServiceOptions {
   group: string;
@@ -25,15 +27,25 @@ interface ServiceOptions {
   pending: boolean;
 }
 
-function agentOptions(opts: ServiceOptions): LaunchAgentOptions {
+/** Build the agent definition. Validates here: a bad value would otherwise fail unattended on every run. */
+export function agentOptions(opts: ServiceOptions): LaunchAgentOptions {
   const extraArgs: string[] = [];
-  if (opts.lang) extraArgs.push("--lang", opts.lang);
-  if (opts.dailySummary !== undefined) extraArgs.push("--daily-summary", opts.dailySummary);
+  if (opts.lang !== undefined) {
+    if (opts.lang !== "es" && opts.lang !== "en") throw new Error("--lang must be es or en.");
+    extraArgs.push("--lang", opts.lang);
+  }
+  if (opts.dailySummary !== undefined) {
+    const hour = Number(opts.dailySummary);
+    if (!/^\d{1,2}$/.test(opts.dailySummary) || hour > 23) {
+      throw new Error("--daily-summary must be a whole hour between 0 and 23.");
+    }
+    extraArgs.push("--daily-summary", String(hour));
+  }
   if (!opts.pending) extraArgs.push("--no-pending");
   return {
     group: opts.group,
     intervalSeconds: parseInterval(opts.interval) / 1000,
-    nodePath: process.execPath,
+    nodePath: stableNodePath(process.execPath, process.env.PATH),
     cliPath: fileURLToPath(new URL("../cli.js", import.meta.url)),
     homeDir: homedir(),
     dataDir: getDataDir(),
@@ -96,20 +108,28 @@ export const watchServiceCommand = new Command("watch-service")
           console.error("No saved Skool session. Run `skool login` first.");
           process.exit(1);
         }
-        if (!loadTelegramConfig()) {
-          console.error("Telegram is not configured, so the agent could not alert you. Run `skool watch --setup-telegram` first.");
+        // The agent does not inherit this shell's environment: only a config on disk counts
+        if (!hasTelegramConfigOnDisk()) {
+          console.error("Telegram is not configured on disk, so the agent could not alert you.");
+          console.error("Run `skool watch --setup-telegram` first (environment variables are not visible to launchd).");
           process.exit(1);
-        }
-        if (process.env.SKOOL_TELEGRAM_BOT_TOKEN) {
-          console.log("Note: Telegram is configured through environment variables, which launchd does not see.");
-          console.log("      Run `skool watch --setup-telegram` so the agent can read it from disk.\n");
         }
         mkdirSync(dirname(plistPath), { recursive: true });
         mkdirSync(join(agent.dataDir, "logs"), { recursive: true, mode: 0o700 });
         writeFileSync(plistPath, buildLaunchAgentPlist(agent), { mode: 0o644 });
         // Replace a previous copy, then load. RunAtLoad starts the first pass at once.
         launchctl(["bootout", `${domain}/${label}`], true);
-        launchctl(["bootstrap", domain, plistPath]);
+        // Right after a bootout, launchd may still be tearing the old job down
+        let loaded = false;
+        for (let attempt = 1; attempt <= 5 && !loaded; attempt++) {
+          loaded = launchctl(["bootstrap", domain, plistPath], true);
+          if (!loaded) execFileSync("sleep", ["1"]);
+        }
+        if (!loaded) {
+          console.error(`The file was written but launchd refused to load it: ${plistPath}`);
+          console.error(`Try: launchctl bootstrap ${domain} "${plistPath}"`);
+          process.exit(1);
+        }
         console.log(`Installed and started: ${label}`);
         console.log(`  runs: ${launchAgentCommand(agent).join(" ")}`);
         console.log(`  every: ${agent.intervalSeconds / 60} minute(s), also at login`);
@@ -133,9 +153,31 @@ export const watchServiceCommand = new Command("watch-service")
         console.log(`File: ${plistPath} (${existsSync(plistPath) ? "present" : "missing"})`);
         const loaded = launchctl(["print", `${domain}/${label}`], true);
         console.log(`Loaded in launchd: ${loaded ? "yes" : "no"}`);
+        // "Loaded" says nothing about whether it can still run: check what it would execute
+        let runnable = existsSync(plistPath);
+        if (existsSync(plistPath)) {
+          for (const path of plistProgramPaths(readFileSync(plistPath, "utf-8"))) {
+            const there = existsSync(path);
+            if (!there) runnable = false;
+            console.log(`  ${there ? "ok     " : "MISSING"} ${path}`);
+          }
+          if (!runnable) console.log(`A path it runs is gone (Node or skool-cli was moved or upgraded). Run install again.`);
+        }
+        // And whether it actually has been running
+        let recent = false;
+        try {
+          const last = loadState(opts.group)?.lastRunAt ?? null;
+          const minutes = last ? Math.round((Date.now() - Date.parse(last)) / 60000) : null;
+          recent = minutes !== null && minutes <= 30;
+          console.log(`Last pass: ${last ? `${last} (${minutes} min ago)` : "never"}${last && !recent ? "  <- not running?" : ""}`);
+        } catch (error) {
+          if (!(error instanceof CorruptStateError)) throw error;
+          console.log("Last pass: unknown (state file damaged)");
+        }
         console.log(`Watcher log: ${logPath(opts.group)}`);
+        console.log(`Crash log:   ${launchdLogPath(opts.group, getDataDir())}`);
         console.log(`For the last result: skool watch-status -g ${opts.group}`);
-        process.exit(loaded ? 0 : 1);
+        process.exit(loaded && runnable ? 0 : 1);
         return;
       }
       default:

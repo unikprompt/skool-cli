@@ -52,6 +52,8 @@ export type WatchEvent =
 export interface PassOptions {
   /** Complete reads a member must be absent from before the departure is announced */
   confirmPasses: number;
+  /** Minimum minutes between first noticing the absence and announcing it (guards against back-to-back runs) */
+  confirmMinMinutes: number;
   /** Consecutive failed passes before the user is alerted */
   failThreshold: number;
   /** Hours between reminders while the failure persists */
@@ -67,6 +69,7 @@ export interface PassOptions {
 
 export const DEFAULT_PASS_OPTIONS: PassOptions = {
   confirmPasses: 2,
+  confirmMinMinutes: 3,
   failThreshold: 3,
   reminderHours: 6,
   sessionWarnDays: 3,
@@ -79,8 +82,16 @@ export interface PassInput {
   now: Date;
   /** null: members were not read this pass */
   members: ListRead<WatchedMember> | null;
+  /**
+   * Use the member read for health and failure alerts only: no baseline,
+   * no join/leave/tier decisions. For pending-only watching, so that it
+   * never consumes member events another watcher should announce.
+   */
+  membersHealthOnly?: boolean;
   /** null: pending requests were not read this pass */
   pending: PendingRead | null;
+  /** false: the user turned pending watching off (as opposed to a pass that skipped it) */
+  pendingWatched?: boolean;
   sessionExpiresAt: Date | null;
   /** Local calendar date (YYYY-MM-DD) and hour, for the daily summary */
   localDate: string;
@@ -115,34 +126,35 @@ function updateHealth(
     if (h.alertedAt) events.push({ type: "watch_recovered", channel });
     h.consecutiveFailures = 0;
     h.alertedAt = null;
+    h.alertedKind = null;
     if (read.complete) h.lastCompleteAt = at;
     return;
   }
 
   h.consecutiveFailures += 1;
   h.lastProblem = { ...read.problem, at };
-  const threshold = IMMEDIATE_PROBLEMS.has(read.problem.kind) ? 1 : opts.failThreshold;
-
-  if (!h.alertedAt) {
-    if (h.consecutiveFailures >= threshold) {
-      events.push({
-        type: "watch_failing",
-        channel,
-        problem: read.problem,
-        consecutive: h.consecutiveFailures,
-        reminder: false,
-      });
-      h.alertedAt = at;
-    }
-  } else if (now.getTime() - Date.parse(h.alertedAt) >= opts.reminderHours * 3_600_000) {
+  const immediate = IMMEDIATE_PROBLEMS.has(read.problem.kind);
+  const threshold = immediate ? 1 : opts.failThreshold;
+  const alert = (reminder: boolean) => {
     events.push({
       type: "watch_failing",
       channel,
-      problem: read.problem,
+      problem: read.problem as ReadProblem,
       consecutive: h.consecutiveFailures,
-      reminder: true,
+      reminder,
     });
     h.alertedAt = at;
+    h.alertedKind = (read.problem as ReadProblem).kind;
+  };
+
+  if (!h.alertedAt) {
+    if (h.consecutiveFailures >= threshold) alert(false);
+  } else if (immediate && h.alertedKind !== read.problem.kind) {
+    // The streak turned into something only the user can fix (e.g. a
+    // firewall block followed by an expired session): say so now
+    alert(false);
+  } else if (now.getTime() - Date.parse(h.alertedAt) >= opts.reminderHours * 3_600_000) {
+    alert(true);
   }
 }
 
@@ -169,6 +181,10 @@ function applyMembers(
 ): void {
   const read = input.members;
   if (!read) return;
+  if (input.membersHealthOnly) {
+    updateHealth(state.health.members, "members", read, input.now, opts, events);
+    return;
+  }
   const at = input.now.toISOString();
   let problem = read.problem;
   let complete = read.complete;
@@ -222,7 +238,8 @@ function applyMembers(
           const m = state.members[id];
           m.missingPasses = (m.missingPasses ?? 0) + 1;
           m.missingSince ??= at;
-          if (m.missingPasses >= opts.confirmPasses) {
+          const waited = input.now.getTime() - Date.parse(m.missingSince);
+          if (m.missingPasses >= opts.confirmPasses && waited >= opts.confirmMinMinutes * 60_000) {
             const departed: DepartedMember = {
               id: m.id,
               handle: m.handle,
@@ -252,6 +269,15 @@ function applyPending(
   opts: PassOptions,
   events: WatchEvent[]
 ): void {
+  if (input.pendingWatched !== undefined) state.pendingWatched = input.pendingWatched;
+  if (input.pendingWatched === false) {
+    // Turned off by the user: an old failure must not linger in summaries
+    const h = state.health.pending;
+    h.consecutiveFailures = 0;
+    h.alertedAt = null;
+    h.alertedKind = null;
+    return;
+  }
   const read = input.pending;
   if (!read) return;
   const at = input.now.toISOString();
@@ -263,7 +289,10 @@ function applyPending(
     // Requests already waiting when the watcher starts are announced too:
     // they still need a decision, and no state exists that could repeat them.
     for (const p of read.items) {
-      if (state.pending[p.id]) continue;
+      if (state.pending[p.id]) {
+        delete state.pending[p.id].missingPasses;
+        continue;
+      }
       events.push({ type: "pending_new", pending: p });
       state.pending[p.id] = {
         id: p.id,
@@ -278,8 +307,14 @@ function applyPending(
     if (read.complete) {
       for (const id of Object.keys(state.pending)) {
         if (current.has(id)) continue;
-        events.push({ type: "pending_gone", pending: state.pending[id] });
-        delete state.pending[id];
+        const p = state.pending[id];
+        p.missingPasses = (p.missingPasses ?? 0) + 1;
+        // Approved (now a member): forget at once. Otherwise wait for a
+        // second read, so one empty answer does not re-announce everybody.
+        if (id in state.members || p.missingPasses >= opts.confirmPasses) {
+          events.push({ type: "pending_gone", pending: p });
+          delete state.pending[id];
+        }
       }
     }
   }
@@ -295,6 +330,11 @@ function tierCounts(state: WatchState): Record<string, number> | null {
     out[key] = (out[key] ?? 0) + 1;
   }
   return out;
+}
+
+/** Number of requests waiting, or null when pending requests are not being watched */
+function pendingCount(state: WatchState): number | null {
+  return state.pendingWatched && state.pendingBaselinedAt ? Object.keys(state.pending).length : null;
 }
 
 /** Apply one pass. Does not mutate `prev`. */
@@ -335,9 +375,10 @@ export function applyPass(
     events.push({
       type: "daily_summary",
       members: Object.keys(state.members).length,
-      pending: state.pendingBaselinedAt ? Object.keys(state.pending).length : null,
+      pending: pendingCount(state),
       byTier: tierCounts(state),
-      healthy: h.members.consecutiveFailures === 0 && h.pending.consecutiveFailures === 0,
+      // "Failing" means the user has been alerted, not a single blip
+      healthy: !h.members.alertedAt && !h.pending.alertedAt,
       lastCompleteAt: h.members.lastCompleteAt,
     });
     state.lastSummaryDate = input.localDate;
@@ -389,7 +430,7 @@ export interface WatchSnapshot {
     lastSeenAt: string;
     status: "active" | "missing_unconfirmed";
   }[];
-  pending: StoredPending[];
+  pending: { id: string; handle: string; name: string; requestedAt: string | null; firstSeenAt: string }[];
   departed: DepartedMember[];
 }
 
@@ -425,18 +466,26 @@ export function buildSnapshot(state: WatchState, now: Date): WatchSnapshot {
       lastCompleteAt: hm.lastCompleteAt,
       consecutiveFailures: hm.consecutiveFailures,
       problem: hm.consecutiveFailures > 0 ? hm.lastProblem : null,
-      pendingHealthy: hp.consecutiveFailures === 0 && state.pendingBaselinedAt !== null,
+      pendingHealthy: state.pendingWatched && hp.consecutiveFailures === 0 && state.pendingBaselinedAt !== null,
       pendingLastOkAt: hp.lastOkAt,
     },
     tiers: { available: state.tiersAvailable },
     counts: {
       members: members.length,
-      pending: state.pendingBaselinedAt ? Object.keys(state.pending).length : null,
+      pending: pendingCount(state),
       byTier: tierCounts(state),
       departuresAwaitingConfirmation: members.filter((m) => m.status === "missing_unconfirmed").length,
     },
     members,
-    pending: Object.values(state.pending),
+    pending: state.pendingWatched
+      ? Object.values(state.pending).map(({ id, handle, name, requestedAt, firstSeenAt }) => ({
+          id,
+          handle,
+          name,
+          requestedAt,
+          firstSeenAt,
+        }))
+      : [],
     departed: state.departed,
   };
 }

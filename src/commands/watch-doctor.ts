@@ -8,7 +8,8 @@ import { probeUsers, probeValues, tierCandidates, type ProbeField } from "../cor
 import { loadTierConfig } from "../core/watch-runner.js";
 import { CorruptStateError, loadState, logPath, tierConfigPath } from "../core/watch-state.js";
 import { loadTelegramConfig, sendTelegramMessage } from "../core/telegram.js";
-import { launchAgentLabel, launchAgentPath } from "../core/launchd.js";
+import { launchAgentLabel, launchAgentPath, plistProgramPaths } from "../core/launchd.js";
+import { readFileSync } from "node:fs";
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -246,15 +247,27 @@ export const watchDoctorCommand = new Command("watch-doctor")
         } catch {
           loaded = false;
         }
-        report.launchAgent = { installed: existsSync(plist), loaded };
+        const missing = existsSync(plist)
+          ? plistProgramPaths(readFileSync(plist, "utf-8")).filter((p) => !existsSync(p))
+          : [];
+        report.launchAgent = { installed: existsSync(plist), loaded, missingPaths: missing.length };
         out("\nLaunchAgent");
         out(`  installed: ${existsSync(plist) ? "yes" : "no"}; loaded: ${loaded ? "yes" : "no"}`);
+        if (missing.length > 0) {
+          out(`  BROKEN: it runs a path that no longer exists (${missing.join(", ")}). Run: skool watch-service install -g ${group}`);
+          problems.push("LaunchAgent points at a missing path: run `skool watch-service install` again");
+        }
         if (!loaded) out(`  to run unattended: skool watch-service install -g ${group}`);
       }
 
       report.problems = problems;
       out(problems.length === 0 ? "\nResult: READY" : `\nResult: NOT READY\n${problems.map((p) => `  - ${p}`).join("\n")}`);
-      if (opts.json) console.log(JSON.stringify(report, null, 2));
+      if (opts.json) {
+        // Wait for the pipe to take it all before exiting (large outputs get cut otherwise)
+        await new Promise<void>((resolve) =>
+          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`, () => resolve())
+        );
+      }
     } finally {
       await client.close();
     }

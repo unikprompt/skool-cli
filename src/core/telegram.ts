@@ -43,31 +43,63 @@ export function saveTelegramConfig(botToken: string, chatId: string): void {
   }
 }
 
-/** Send a message via Telegram Bot API */
+/** True when a Telegram config file with both values exists on disk (what a LaunchAgent can see). */
+export function hasTelegramConfigOnDisk(): boolean {
+  try {
+    if (!existsSync(TELEGRAM_CONFIG_FILE)) return false;
+    const data = JSON.parse(readFileSync(TELEGRAM_CONFIG_FILE, "utf-8")) as Partial<TelegramConfig>;
+    return Boolean(data.botToken && data.chatId);
+  } catch {
+    return false;
+  }
+}
+
+function toPlainText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+/**
+ * Send a message via Telegram Bot API.
+ *
+ * If Telegram refuses the text itself (HTTP 400, e.g. markup it cannot
+ * parse), the message is sent again as plain text: a formatting problem
+ * must never hold back the alert, or the ones queued behind it.
+ */
 export async function sendTelegramMessage(
   text: string,
   config?: TelegramConfig | null
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; message: string; permanent?: boolean }> {
   const cfg = config ?? loadTelegramConfig();
   if (!cfg) {
     return {
       success: false,
-      message: "Telegram not configured. Run: skool watch-members --setup-telegram",
+      message: "Telegram not configured. Run: skool watch --setup-telegram",
     };
   }
 
   const url = `https://api.telegram.org/bot${cfg.botToken}/sendMessage`;
-  const scrub = (text: string) => text.split(cfg.botToken).join("<token>");
+  const scrub = (t: string) => t.split(cfg.botToken).join("<token>");
+  // Unpaired surrogates (half an emoji) are invalid text for Telegram
+  const clean = text.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "\uFFFD"
+  );
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let plain = false;
+  let lastError = "Telegram error: no response";
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: cfg.chatId,
-          text,
-          parse_mode: "HTML",
+          text: plain ? toPlainText(clean).slice(0, 4000) : clean,
+          ...(plain ? {} : { parse_mode: "HTML" }),
           disable_web_page_preview: true,
         }),
         signal: AbortSignal.timeout(15_000),
@@ -76,22 +108,33 @@ export async function sendTelegramMessage(
       if (res.ok) return { success: true, message: "Message sent to Telegram" };
 
       const body = await res.text();
-      // Rate limited: Telegram says how long to wait. Retry once if it is short.
-      if (res.status === 429 && attempt === 1) {
+      lastError = scrub(`Telegram API error: ${res.status} ${body.slice(0, 200)}`);
+
+      // Rate limited: Telegram says how long to wait. Retry if it is short.
+      if (res.status === 429) {
         const wait = Number((body.match(/"retry_after"\s*:\s*(\d+)/) ?? [])[1] ?? 0);
         if (wait > 0 && wait <= 20) {
           await new Promise((r) => setTimeout(r, wait * 1000));
           continue;
         }
+        return { success: false, message: lastError };
       }
-      return { success: false, message: scrub(`Telegram API error: ${res.status} ${body.slice(0, 200)}`) };
+      // The text was refused: try once more without markup
+      if (res.status === 400 && !plain) {
+        plain = true;
+        continue;
+      }
+      // Refused even as plain text, and not because of the chat: this
+      // particular message will never be accepted
+      if (res.status === 400 && plain && !/chat/i.test(body)) {
+        return { success: false, message: lastError, permanent: true };
+      }
+      return { success: false, message: lastError };
     } catch (error) {
-      if (attempt === 2) {
-        return { success: false, message: scrub(`Telegram error: ${(error as Error).message}`) };
-      }
+      lastError = scrub(`Telegram error: ${(error as Error).message}`);
     }
   }
-  return { success: false, message: "Telegram error: no response" };
+  return { success: false, message: lastError };
 }
 
 /** Format a new member notification for Telegram */

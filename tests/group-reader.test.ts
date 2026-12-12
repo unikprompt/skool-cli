@@ -35,12 +35,63 @@ describe("readMembers", () => {
     expect(read.items).toHaveLength(31);
   });
 
-  it("accepts a repeated or 404 page as the end only when the total vouches for the count", async () => {
+  it("accepts a repeated or 404 page as the end when a member total equals the count read", async () => {
     skool.addMembers(40);
     skool.pastEnd = "repeat";
     expect((await readMembers(skool.fetchPage, GROUP, fast)).complete).toBe(true);
     skool.pastEnd = "404";
     expect((await readMembers(skool.fetchPage, GROUP, fast)).complete).toBe(true);
+  });
+
+  it.each(["repeat", "404"] as const)(
+    "does NOT accept a %s page as the end on the word of a generic or mismatched total",
+    async (pastEnd) => {
+      skool.addMembers(40);
+      skool.pastEnd = pastEnd;
+      // A field merely called "total" could be anything (a page size, say)
+      skool.totalField = "total";
+      let read = await readMembers(skool.fetchPage, GROUP, fast);
+      expect(read.complete).toBe(false);
+      expect(read.problem?.kind).toBe("pagination");
+      // A member total that does not equal what was read proves nothing either
+      skool.totalField = "totalUsers";
+      skool.totalValue = 30;
+      read = await readMembers(skool.fetchPage, GROUP, fast);
+      expect(read.complete).toBe(false);
+    }
+  );
+
+  it("page parameter ignored and a 'total' equal to the page size: never complete from page 1 alone", async () => {
+    skool.addMembers(100);
+    skool.pastEnd = "repeat";
+    skool.pageSize = 1000; // every page is the same first page...
+    skool.members = skool.members.slice(0, 30); // ...of 30 people
+    skool.totalField = "total";
+    skool.totalValue = 30;
+    const read = await readMembers(skool.fetchPage, GROUP, fast);
+    expect(read.items).toHaveLength(30);
+    expect(read.complete).toBe(false);
+  });
+
+  it("does not trust a single empty page as the end of the list when there is no total", async () => {
+    skool.totalField = null;
+    skool.addMembers(100);
+    skool.emptyPage = { page: 2, times: 1 }; // hiccup: page 2 of 4 comes back empty once
+    const read = await readMembers(skool.fetchPage, GROUP, fast);
+    expect(read.complete).toBe(false);
+    expect(read.problem?.kind).toBe("pagination");
+    // Next time, with no hiccup, the whole list is read
+    const again = await readMembers(skool.fetchPage, GROUP, fast);
+    expect(again).toMatchObject({ complete: true });
+    expect(again.items).toHaveLength(100);
+  });
+
+  it("a mid-list empty page is caught by the total when there is one", async () => {
+    skool.addMembers(100);
+    skool.emptyPage = { page: 2, times: 5 };
+    const read = await readMembers(skool.fetchPage, GROUP, fast);
+    expect(read.complete).toBe(false);
+    expect(read.problem?.kind).toBe("count_mismatch");
   });
 
   it("is NOT complete when the end of the list cannot be proven", async () => {
@@ -133,7 +184,7 @@ describe("readMembers", () => {
     expect(withTier.items.map((m) => m.tier).sort()).toEqual(["premium", "premium", "standard"]);
   });
 
-  it("only issues GET-style page reads under the group's members path", async () => {
+  it("only requests pages under the group's members path", async () => {
     skool.addMembers(35);
     await readMembers(skool.fetchPage, GROUP, fast);
     expect(skool.requests.every((u) => u.startsWith(`https://www.skool.com/${GROUP}/-/members`))).toBe(true);
@@ -182,6 +233,17 @@ describe("readPending", () => {
     expect(read.problem?.kind).toBe("pending_unavailable");
   });
 
+  it("is not fooled when the parameter is ignored and somebody joined a moment ago", async () => {
+    // The member list was read, then one more person joined: the ignored
+    // pending URL now returns the member list with one unknown face
+    skool.pendingParam = null;
+    skool.addMembers(1, 500);
+    const read = await readPending(skool.fetchPage, GROUP, activeIds, fast);
+    expect(read.ok).toBe(false);
+    expect(read.items).toEqual([]);
+    expect(read.problem?.kind).toBe("pending_unavailable");
+  });
+
   it("an empty request list is a valid, complete read", async () => {
     const read = await readPending(skool.fetchPage, GROUP, activeIds, fast);
     expect(read).toMatchObject({ ok: true, complete: true, items: [] });
@@ -189,10 +251,20 @@ describe("readPending", () => {
 
   it("drops somebody approved between the two reads", async () => {
     const approved = skool.addMembers(1, 300)[0];
+    skool.pending = [makePendingUser(300), makePendingUser(301), makePendingUser(302)];
+    const ids = new Set([...activeIds, String(approved.id)]);
+    const read = await readPending(skool.fetchPage, GROUP, ids, fast);
+    expect(read.ok).toBe(true);
+    expect(read.items.map((p) => p.id)).toEqual([makePendingUser(301).id, makePendingUser(302).id]);
+  });
+
+  it("when half the page are members it prefers 'unavailable this pass' to announcing a member as a request", async () => {
+    const approved = skool.addMembers(1, 300)[0];
     skool.pending = [makePendingUser(300), makePendingUser(301)];
     const ids = new Set([...activeIds, String(approved.id)]);
     const read = await readPending(skool.fetchPage, GROUP, ids, fast);
-    expect(read.items.map((p) => p.id)).toEqual([makePendingUser(301).id]);
+    expect(read.ok).toBe(false);
+    expect(read.items).toEqual([]);
   });
 
   it("stops at once on session trouble", async () => {

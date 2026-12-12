@@ -46,6 +46,8 @@ export interface StoredPending {
   name: string;
   requestedAt: string | null;
   firstSeenAt: string;
+  /** Complete reads in a row the request was absent from (not yet forgotten) */
+  missingPasses?: number;
 }
 
 export interface DepartedMember {
@@ -71,6 +73,8 @@ export interface ChannelHealth {
   lastProblem: (ReadProblem & { at: string }) | null;
   /** When the user was told about the current failure streak; null when healthy or not yet told */
   alertedAt: string | null;
+  /** Problem kind the user was last told about */
+  alertedKind?: string | null;
   lastOkAt: string | null;
   lastCompleteAt: string | null;
 }
@@ -86,6 +90,8 @@ export interface WatchState {
   pending: Record<string, StoredPending>;
   pendingBaselinedAt: string | null;
   pendingVariant: string | null;
+  /** Whether the last pass was asked to watch pending requests */
+  pendingWatched: boolean;
   departed: DepartedMember[];
   outbox: OutboxMessage[];
   health: { members: ChannelHealth; pending: ChannelHealth };
@@ -119,6 +125,7 @@ export function newWatchState(group: string, now: Date): WatchState {
     pending: {},
     pendingBaselinedAt: null,
     pendingVariant: null,
+    pendingWatched: false,
     departed: [],
     outbox: [],
     health: { members: newChannelHealth(), pending: newChannelHealth() },
@@ -260,7 +267,9 @@ export function acquireLock(group: string, now: Date = new Date()): (() => void)
   if (existsSync(path)) {
     try {
       const held = JSON.parse(readFileSync(path, "utf-8")) as { pid: number; at: number; host: string };
-      const fresh = now.getTime() - held.at < LOCK_STALE_MS;
+      const age = now.getTime() - held.at;
+      // A timestamp from the future (clock corrected after a crash) is stale too
+      const fresh = age >= 0 && age < LOCK_STALE_MS;
       if (fresh && held.host === hostname() && held.pid !== process.pid && pidAlive(held.pid)) {
         return null;
       }
@@ -284,7 +293,9 @@ export function acquireLock(group: string, now: Date = new Date()): (() => void)
   }
   return () => {
     try {
-      unlinkSync(path);
+      // Only remove the lock if it is still ours
+      const held = JSON.parse(readFileSync(path, "utf-8")) as { pid: number };
+      if (held.pid === process.pid) unlinkSync(path);
     } catch {
       // Already gone
     }

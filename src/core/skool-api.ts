@@ -399,11 +399,21 @@ export class SkoolApi {
    */
   async fetchPageData(url: string): Promise<PageFetch> {
     const attempt = async (): Promise<PageFetch> => {
+      if (!existsSync(AUTH_STATE_PATH)) {
+        return { ok: false, kind: "no_session", detail: "No saved Skool session. Run: skool login" };
+      }
       let cookies: string;
       try {
         cookies = this.loadCookiesFromFile();
       } catch {
-        return { ok: false, kind: "no_session", detail: "No saved Skool session. Run: skool login" };
+        // Present but unreadable: most likely being rewritten by another
+        // skool command right now. Transient, not a missing session.
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          cookies = this.loadCookiesFromFile();
+        } catch {
+          return { ok: false, kind: "network", detail: "The saved session file could not be read" };
+        }
       }
       try {
         const res = await fetch(url, {
@@ -427,11 +437,12 @@ export class SkoolApi {
 
     let result = await attempt();
 
-    // Firewall challenge or odd status: refresh the WAF token in a real
-    // browser and retry once. Skip if a refresh just failed, so a pass that
-    // reads several pages does not relaunch the browser for each one.
-    const retriable =
-      !result.ok && (result.kind === "blocked" || result.kind === "http_error") && result.status !== 404;
+    // Firewall challenge: get a fresh token by opening Skool's home page in
+    // a real (headless) browser, then retry once. Only for firewall
+    // responses, not for ordinary errors such as a 500 during an outage.
+    // Skip if a refresh just failed, so a pass that reads several pages
+    // does not relaunch the browser for each one.
+    const retriable = !result.ok && result.kind === "blocked";
     if (retriable && Date.now() - this.wafRefreshFailedAt > 60_000) {
       try {
         await this.refreshWafToken();
@@ -455,11 +466,12 @@ export class SkoolApi {
    * could not be made (offline, firewall), so nothing can be concluded.
    */
   async checkSessionStatus(): Promise<"valid" | "expired" | "unknown"> {
+    if (!existsSync(AUTH_STATE_PATH)) return "expired";
     let cookies: string;
     try {
       cookies = this.loadCookiesFromFile();
     } catch {
-      return "expired";
+      return "unknown";
     }
     try {
       const res = await fetch(`${API_BASE}/self`, {

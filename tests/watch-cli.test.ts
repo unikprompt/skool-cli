@@ -26,6 +26,7 @@ describe("skool watch --once (command level)", () => {
   let selfStatus: number;
   let requests: { url: string; cookie: string | null }[];
   let stdout: string[];
+  let clock: number;
   const saved: Record<string, string | undefined> = {};
 
   beforeEach(() => {
@@ -51,6 +52,11 @@ describe("skool watch --once (command level)", () => {
     requests = [];
     stdout = [];
 
+    // Only the calendar is faked (timers stay real), so runs can be minutes apart
+    clock = Date.parse("2026-12-14T15:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(clock);
+
     vi.resetModules();
     vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
@@ -75,11 +81,20 @@ describe("skool watch --once (command level)", () => {
     vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new Exit(code ?? 0);
     }) as never);
-    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void stdout.push(args.join(" ")));
+    // The command writes its JSON with process.stdout.write and waits for the
+    // callback, so a pipe gets the whole document before the process exits
+    vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown, a?: unknown, b?: unknown) => {
+      stdout.push(String(chunk));
+      const done = typeof a === "function" ? a : b;
+      if (typeof done === "function") (done as () => void)();
+      return true;
+    }) as never);
+    vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     for (const [k, v] of Object.entries(saved)) {
@@ -89,8 +104,11 @@ describe("skool watch --once (command level)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  /** Each run happens five minutes after the previous one, like under launchd */
   async function watchOnce(extra: Record<string, unknown> = {}) {
     stdout = [];
+    clock += 5 * 60_000;
+    vi.setSystemTime(clock);
     const { runWatchCommand } = await import("../src/commands/watch.js");
     let code = -1;
     try {
@@ -102,7 +120,7 @@ describe("skool watch --once (command level)", () => {
       if (!(error instanceof Exit)) throw error;
       code = error.code;
     }
-    return { code, doc: JSON.parse(stdout.join("\n")) as Record<string, any> };
+    return { code, doc: JSON.parse(stdout.join("")) as Record<string, any> };
   }
 
   it("runs the three alerts through the real command and prints the stable JSON", async () => {
@@ -163,15 +181,96 @@ describe("skool watch --once (command level)", () => {
     expect(stdout.join("\n")).not.toContain(FAKE_BOT_TOKEN);
   });
 
-  it("rejects bad options before touching the network", async () => {
+  it("rejects bad options before touching Skool, and says so on Telegram when unattended", async () => {
     const { runWatchCommand } = await import("../src/commands/watch.js");
-    for (const bad of [{ interval: "pronto" }, { confirmPasses: "1" }, { dailySummary: "25" }, { failThreshold: "0" }]) {
+    const bads = [{ interval: "pronto" }, { confirmPasses: "1" }, { dailySummary: "25" }, { failThreshold: "0" }, { lang: "fr" }];
+    for (const bad of bads) {
       await expect(
-        runWatchCommand({ group: GROUP, interval: "5m", once: true, ...bad }, { watchPending: true, notifyMembers: true })
+        runWatchCommand(
+          { group: GROUP, interval: "5m", once: true, lang: "es", ...bad },
+          { watchPending: true, notifyMembers: true }
+        )
       ).rejects.toMatchObject({ code: 1 });
     }
-    expect(requests).toHaveLength(0);
-    expect(existsSync(join(dir, "watch"))).toBe(false);
+    expect(requests.filter((r) => new URL(r.url).host.endsWith("skool.com"))).toHaveLength(0);
+    expect(existsSync(join(dir, "watch", `${GROUP}.json`))).toBe(false);
+    // Under launchd nobody sees the terminal: one Telegram alert (not five) and a line in the log
+    expect(telegramTexts).toHaveLength(1);
+    expect(telegramTexts[0]).toContain("no arranca");
+    expect(readFileSync(join(dir, "logs", `watch-${GROUP}.log`), "utf-8")).toContain("configuration error");
+  });
+
+  it("a broken tier config file is reported the same way, then the alert clears once fixed", async () => {
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(join(dir, "watch"), { recursive: true });
+    writeFileSync(join(dir, "watch", `${GROUP}.config.json`), "{ esto no es json");
+    const { runWatchCommand } = await import("../src/commands/watch.js");
+    const run = () =>
+      runWatchCommand({ group: GROUP, interval: "5m", once: true, lang: "es", json: true }, { watchPending: true, notifyMembers: true });
+    await expect(run()).rejects.toMatchObject({ code: 1 });
+    await expect(run()).rejects.toMatchObject({ code: 1 });
+    expect(telegramTexts.filter((t) => t.includes("no arranca"))).toHaveLength(1);
+
+    rmSync(join(dir, "watch", `${GROUP}.config.json`));
+    expect((await watchOnce()).code).toBe(0);
+    writeFileSync(join(dir, "watch", `${GROUP}.config.json`), "{ esto no es json");
+    await expect(run()).rejects.toMatchObject({ code: 1 });
+    expect(telegramTexts.filter((t) => t.includes("no arranca"))).toHaveLength(2);
+  });
+
+  it("an unexpected crash inside a pass is logged, alerted and exits 2", async () => {
+    await watchOnce();
+    const { mkdirSync } = await import("node:fs");
+    // Every save of the state will now fail
+    mkdirSync(join(dir, "watch", `${GROUP}.json.${process.pid}.tmp`), { recursive: true });
+    skool.addMembers(1, 60);
+    const run = await watchOnce();
+    expect(run.code).toBe(2);
+    expect(run.doc).toMatchObject({ schemaVersion: 1, group: GROUP, status: "failed" });
+    expect(telegramTexts.filter((t) => t.includes("error inesperado"))).toHaveLength(1);
+    expect(telegramTexts.filter((t) => t.includes("Nuevo miembro"))).toHaveLength(0);
+    expect(readFileSync(join(dir, "logs", `watch-${GROUP}.log`), "utf-8")).toContain("unexpected error");
+  });
+
+  it("Telegram refusing the markup does not block the alert: it goes out as plain text", async () => {
+    await watchOnce();
+    vi.resetModules();
+    const bodies: Record<string, unknown>[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (new URL(String(input)).host !== "api.telegram.org") return inner(input as never, init);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.parse_mode === "HTML") {
+        return new Response('{"ok":false,"description":"Bad Request: can\'t parse entities"}', { status: 400 });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    skool.addMembers(1, 60);
+    const run = await watchOnce();
+    expect(run.code).toBe(0);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].parse_mode).toBeUndefined();
+    expect(String(bodies[1].text)).toContain("Nuevo miembro en Grupo de Prueba");
+    expect(String(bodies[1].text)).not.toContain("<b>");
+    const state = JSON.parse(readFileSync(join(dir, "watch", `${GROUP}.json`), "utf-8"));
+    expect(state.outbox).toEqual([]);
+  });
+
+  it("unattended and without Telegram, alerts stay queued instead of being lost on a screen nobody reads", async () => {
+    rmSync(join(dir, "telegram.json"));
+    await watchOnce();
+    skool.addMembers(1, 60);
+    const run = await watchOnce();
+    expect(run.code).toBe(0);
+    const state = JSON.parse(readFileSync(join(dir, "watch", `${GROUP}.json`), "utf-8"));
+    expect(state.outbox.length).toBeGreaterThan(0);
+    // Telegram gets configured: everything that waited goes out
+    writeFileSync(join(dir, "telegram.json"), JSON.stringify({ botToken: FAKE_BOT_TOKEN, chatId: "12345" }));
+    vi.resetModules();
+    await watchOnce();
+    expect(telegramTexts.join("\n")).toContain("Vigía iniciado");
+    expect(telegramTexts.join("\n")).toContain("Nuevo miembro");
   });
 
   it("--rebaseline archives the old state and starts over", async () => {
@@ -180,5 +279,63 @@ describe("skool watch --once (command level)", () => {
     const run = await watchOnce({ rebaseline: true });
     expect(run.doc.events.map((e: { type: string }) => e.type)).toEqual(["baseline"]);
     expect(run.doc.counts.members).toBe(5);
+  });
+
+  it("opens the browser only for a firewall challenge, once per pass, never for an ordinary error", async () => {
+    await watchOnce();
+    const { SkoolApi } = await import("../src/core/skool-api.js");
+    const refresh = vi
+      .spyOn(SkoolApi.prototype, "refreshWafToken")
+      .mockRejectedValue(new Error("no hay navegador en la prueba"));
+
+    skool.mode = "http_500";
+    let run = await watchOnce();
+    expect(run.doc.read.problem.kind).toBe("http_error");
+    expect(refresh).not.toHaveBeenCalled();
+
+    skool.mode = "logged_out";
+    selfStatus = 401;
+    await watchOnce();
+    expect(refresh).not.toHaveBeenCalled();
+
+    skool.mode = "firewall";
+    selfStatus = 200;
+    run = await watchOnce();
+    expect(run.doc.read.problem.kind).toBe("blocked");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a session file caught half-written is a passing glitch, not 'your session expired'", async () => {
+    await watchOnce();
+    writeFileSync(join(dir, "auth-state.json"), '{"cookies":[{"name":"auth_tok');
+    const run = await watchOnce();
+    expect(run.code).toBe(2);
+    expect(run.doc.read.problem.kind).toBe("network");
+    expect(telegramTexts.join("\n")).not.toContain("venció");
+    expect(telegramTexts.join("\n")).not.toContain("skool login");
+  });
+
+  it("no session file at all asks for a login right away", async () => {
+    rmSync(join(dir, "auth-state.json"));
+    const run = await watchOnce();
+    expect(run.code).toBe(2);
+    expect(run.doc.status).toBe("failed");
+    expect(telegramTexts.join("\n")).toContain("skool login");
+  });
+
+  it("members-only mode reports no pending count it did not watch", async () => {
+    const { runWatchCommand } = await import("../src/commands/watch.js");
+    const runMode = async (mode: { watchPending: boolean; notifyMembers: boolean }) => {
+      stdout = [];
+      try {
+        await runWatchCommand({ group: GROUP, interval: "5m", once: true, lang: "es", json: true }, mode);
+      } catch (error) {
+        if (!(error instanceof Exit)) throw error;
+      }
+      return JSON.parse(stdout.join("")) as Record<string, any>;
+    };
+    const membersOnly = await runMode({ watchPending: false, notifyMembers: true });
+    expect(membersOnly.counts).toMatchObject({ members: 3, pending: null });
+    expect(requests.some((r) => r.url.includes("pending"))).toBe(false);
   });
 });

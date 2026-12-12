@@ -2,7 +2,16 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostname, tmpdir } from "node:os";
-import { archiveState, loadTierConfig, runPass, type RunnerDeps, type RunnerOptions } from "../src/core/watch-runner.js";
+import {
+  StateSaveError,
+  archiveState,
+  clearDirectAlert,
+  loadTierConfig,
+  runPass,
+  sendDirectAlert,
+  type RunnerDeps,
+  type RunnerOptions,
+} from "../src/core/watch-runner.js";
 import { acquireLock, loadState, statePath, tierConfigPath, watchDir } from "../src/core/watch-state.js";
 import { FakeSkool, FakeTelegram, makePendingUser, makeUser } from "./helpers/fake-skool.js";
 
@@ -326,13 +335,135 @@ describe("runPass (end to end)", () => {
     release?.();
   });
 
-  it("without Telegram, alerts are printed and the outbox does not grow", async () => {
-    await pass({}, { send: null });
+  it("at a terminal without Telegram, alerts are printed and the outbox does not grow", async () => {
+    await pass({}, { send: null, printWhenNoTelegram: true });
     skool.addMembers(1, 60);
-    const report = await pass({}, { send: null });
+    const report = await pass({}, { send: null, printWhenNoTelegram: true });
     expect(report.queued).toBe(0);
     expect(printed.join("\n")).toContain("Nuevo miembro en Grupo de Prueba");
     expect(printed.join("\n")).not.toContain("<b>");
+  });
+
+  it("unattended without Telegram, alerts wait in the queue and go out once it is configured", async () => {
+    await pass({}, { send: null });
+    skool.addMembers(1, 60);
+    skool.pending = [makePendingUser(50)];
+    const report = await pass({}, { send: null });
+    expect(report.delivered).toBe(0);
+    expect(report.queued).toBeGreaterThan(0);
+    expect(printed).toEqual([]);
+    expect(logs.join("\n")).toContain("skool watch --setup-telegram");
+
+    await pass(); // Telegram configured now
+    expect(telegram.matching("Vigía iniciado")).toHaveLength(1);
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(1);
+    expect(telegram.matching("Solicitud pendiente")).toHaveLength(1);
+    expect(loadState(GROUP)?.outbox).toEqual([]);
+  });
+
+  it("alerts are not given up on just because the Mac was off for two weeks", async () => {
+    await pass();
+    telegram.down = true;
+    skool.addMembers(1, 60);
+    await pass({}, { send: null }); // queued, never attempted
+    clock += 14 * 86_400_000;
+    telegram.down = false;
+    await pass();
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(1);
+  });
+
+  it("gives up on alerts that kept failing for over a week, and says so in the log", async () => {
+    await pass();
+    telegram.down = true;
+    skool.addMembers(1, 60);
+    await pass(); // attempted and failed
+    clock += 8 * 86_400_000;
+    await pass();
+    expect(loadState(GROUP)?.outbox.some((m) => m.text.includes("Nuevo miembro"))).toBe(false);
+    expect(logs.join("\n")).toContain("gave up on 1 alert(s)");
+  });
+
+  it("one alert Telegram refuses for good does not hold back the ones behind it", async () => {
+    await pass();
+    telegram.rejectContaining = "Nuevo miembro";
+    skool.addMembers(1, 60);
+    await pass(); // the join alert is refused (1st attempt)
+    expect(loadState(GROUP)?.outbox).toHaveLength(1);
+    skool.pending = [makePendingUser(50)];
+    await pass(); // refused twice more: dropped, and the request behind it goes out
+    expect(telegram.matching("Solicitud pendiente")).toHaveLength(1);
+    expect(loadState(GROUP)?.outbox).toEqual([]);
+    expect(logs.join("\n")).toContain("gave up on one alert that Telegram refuses");
+  });
+
+  it("a Telegram outage is never mistaken for a refused message", async () => {
+    await pass();
+    telegram.down = true;
+    skool.addMembers(1, 60);
+    for (let i = 0; i < 6; i++) await pass();
+    expect(loadState(GROUP)?.outbox).toHaveLength(1);
+    telegram.down = false;
+    await pass();
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(1);
+  });
+
+  it("stops sending when the state cannot be saved, instead of repeating alerts forever", async () => {
+    await pass();
+    skool.addMembers(2, 60);
+    // The atomic write goes through a temp file: a folder in its place makes every save fail
+    const blocker = `${statePath(GROUP)}.${process.pid}.tmp`;
+    mkdirSync(blocker, { recursive: true });
+    const before = telegram.sent.length;
+    await expect(pass()).rejects.toBeInstanceOf(StateSaveError);
+    await expect(pass()).rejects.toBeInstanceOf(StateSaveError);
+    // Nothing new was announced without being recorded
+    expect(telegram.sent.length).toBe(before);
+    rmSync(blocker, { recursive: true, force: true });
+    await pass();
+    expect(telegram.matching("Nuevo miembro").join("\n").match(/Nuevo miembro/g)).toHaveLength(2);
+    await pass();
+    expect(telegram.matching("Nuevo miembro").join("\n").match(/Nuevo miembro/g)).toHaveLength(2);
+  });
+
+  it("a damaged state alerts on Telegram once, not on every pass, and again after it is fixed and breaks", async () => {
+    await pass();
+    writeFileSync(statePath(GROUP), "{ roto");
+    writeFileSync(`${statePath(GROUP)}.bak`, "{ roto");
+    expect((await pass()).status).toBe("state_error");
+    expect((await pass()).status).toBe("state_error");
+    expect(telegram.matching("está detenido")).toHaveLength(1);
+    expect(telegram.matching("--rebaseline")).toHaveLength(1);
+    clock += 7 * 3_600_000; // reminder after six hours
+    await pass();
+    expect(telegram.matching("está detenido")).toHaveLength(2);
+
+    expect((await pass({ rebaseline: true })).status).toBe("ok");
+    writeFileSync(statePath(GROUP), "{ roto");
+    writeFileSync(`${statePath(GROUP)}.bak`, "{ roto");
+    await pass();
+    expect(telegram.matching("está detenido")).toHaveLength(3);
+  });
+
+  it("--rebaseline keeps alerts that were still waiting, and does nothing while another pass runs", async () => {
+    await pass();
+    telegram.down = true;
+    skool.addMembers(1, 60);
+    await pass(); // join alert queued
+    // Another pass is running: nothing may be archived
+    writeFileSync(join(watchDir(), `${GROUP}.lock`), JSON.stringify({ pid: process.ppid, at: clock, host: hostname() }));
+    const locked = await pass({ rebaseline: true });
+    expect(locked.status).toBe("locked");
+    expect(Object.keys(loadState(GROUP)?.members ?? {})).toHaveLength(4);
+    expect(logs.join("\n")).toContain("nothing was rebaselined");
+    rmSync(join(watchDir(), `${GROUP}.lock`));
+
+    telegram.down = false;
+    skool.addMembers(1, 70);
+    const report = await pass({ rebaseline: true });
+    expect(report.events.map((e) => e.type)).toEqual(["baseline"]);
+    expect(report.snapshot?.counts.members).toBe(5);
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(1); // the one that was waiting
+    expect(telegram.matching("Vigía iniciado")).toHaveLength(2);
   });
 
   it("pending-only mode announces requests but not joins", async () => {
@@ -343,6 +474,42 @@ describe("runPass (end to end)", () => {
     expect(telegram.matching("Solicitud pendiente")).toHaveLength(1);
     expect(telegram.matching("Nuevo miembro")).toHaveLength(0);
     expect(telegram.matching("Vigía iniciado")).toHaveLength(0);
+  });
+
+  it("pending-only mode does not swallow joins and departures a full watcher must announce", async () => {
+    await pass(); // full watcher: baseline of 3
+    skool.addMembers(1, 60);
+    skool.removeMember(String(makeUser(1).id));
+    for (let i = 0; i < 3; i++) await pass({ notifyMembers: false }); // the other watcher runs first
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(0);
+    expect(telegram.matching("Salida en")).toHaveLength(0);
+    await pass();
+    await pass();
+    expect(telegram.matching("Nuevo miembro")).toHaveLength(1);
+    expect(telegram.matching("Salida en")).toHaveLength(1);
+  });
+
+  it("pending-only mode still says so when the session expires", async () => {
+    await pass({ notifyMembers: false });
+    skool.mode = "logged_out";
+    skool.sessionValid = false;
+    const report = await pass({ notifyMembers: false });
+    expect(report.status).toBe("failed");
+    expect(telegram.matching("la sesión de Skool venció")).toHaveLength(1);
+  });
+
+  it("a hiccup of the pending tab does not re-announce every request", async () => {
+    skool.pending = [makePendingUser(50), makePendingUser(51)];
+    await pass(); // both are announced once, with the baseline
+    const announced = telegram.matching("Solicitud pendiente").join("\n").match(/Solicitud pendiente/g)?.length;
+    expect(announced).toBe(2);
+    skool.pendingEmptyTimes = 5; // one pass worth of empty answers
+    await pass();
+    skool.pendingEmptyTimes = 0;
+    await pass();
+    await pass();
+    expect(telegram.matching("Solicitud pendiente").join("\n").match(/Solicitud pendiente/g)).toHaveLength(2);
+    expect(Object.keys(loadState(GROUP)?.pending ?? {})).toHaveLength(2);
   });
 
   it("members-only mode never touches the pending tab", async () => {
@@ -358,7 +525,7 @@ describe("runPass (end to end)", () => {
     expect(telegram.matching("New member in Grupo de Prueba")).toHaveLength(1);
   });
 
-  it("is read-only: every request is a page read of the group's members list", async () => {
+  it("only ever requests the group's members list pages", async () => {
     skool.pending = [makePendingUser(50)];
     await pass();
     skool.addMembers(1, 60);
@@ -391,6 +558,72 @@ describe("runPass (end to end)", () => {
     expect(joins.length).toBeLessThanOrEqual(2);
     expect(joins.join("\n").match(/Nuevo miembro/g)).toHaveLength(40);
     for (const m of telegram.sent) expect(m.length).toBeLessThanOrEqual(4096);
+  });
+});
+
+describe("direct alerts (failures that cannot use the state file)", () => {
+  let dir: string;
+  let prevEnv: string | undefined;
+  let telegram: FakeTelegram;
+  let clock: number;
+  let logs: string[];
+  const alertDeps = () => ({ send: telegram.send, now: () => new Date(clock), log: (m: string) => logs.push(m) });
+
+  beforeEach(() => {
+    prevEnv = process.env.SKOOL_CLI_DATA_DIR;
+    dir = mkdtempSync(join(tmpdir(), "skool-watch-test-"));
+    process.env.SKOOL_CLI_DATA_DIR = dir;
+    telegram = new FakeTelegram();
+    clock = Date.parse("2026-12-14T15:00:00Z");
+    logs = [];
+  });
+  afterEach(() => {
+    clearDirectAlert(GROUP, "prueba");
+    if (prevEnv === undefined) delete process.env.SKOOL_CLI_DATA_DIR;
+    else process.env.SKOOL_CLI_DATA_DIR = prevEnv;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("go out once, then at most every six hours, per kind", async () => {
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(telegram.sent).toEqual(["uno"]);
+    clock += 5 * 3_600_000;
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(telegram.sent).toHaveLength(1);
+    clock += 2 * 3_600_000;
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(telegram.sent).toHaveLength(2);
+  });
+
+  it("are tried again next time when Telegram was down, and never throw", async () => {
+    telegram.down = true;
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(logs.join("\n")).toContain('direct alert "prueba" failed');
+    telegram.down = false;
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(telegram.sent).toEqual(["uno"]);
+    await expect(
+      sendDirectAlert(GROUP, "prueba", "dos", {
+        ...alertDeps(),
+        now: () => new Date(clock + 7 * 3_600_000),
+        send: async () => {
+          throw new Error("boom");
+        },
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("alert again right away once cleared", async () => {
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    clearDirectAlert(GROUP, "prueba");
+    await sendDirectAlert(GROUP, "prueba", "uno", alertDeps());
+    expect(telegram.sent).toHaveLength(2);
+  });
+
+  it("do nothing without Telegram", async () => {
+    await sendDirectAlert(GROUP, "prueba", "uno", { ...alertDeps(), send: null });
+    expect(telegram.sent).toEqual([]);
   });
 });
 

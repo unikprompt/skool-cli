@@ -69,6 +69,12 @@ export class FakeSkool {
   pastEnd: "empty" | "repeat" | "404" = "empty";
   /** Fail (HTTP 500) on this page number of the members list */
   failOnPage: number | null = null;
+  /** Hiccup: this page of the members list comes back empty this many times, then normal */
+  emptyPage: { page: number; times: number } | null = null;
+  /** Hiccup: the pending tab answers with an empty list this many times */
+  pendingEmptyTimes = 0;
+  /** Override the declared total with a fixed number (e.g. a field that is really the page size) */
+  totalValue: number | null = null;
   requests: string[] = [];
 
   private html(nextData: unknown): string {
@@ -118,13 +124,21 @@ export class FakeSkool {
 
     const pages = Math.max(1, Math.ceil(list.length / this.pageSize));
     let users = list.slice((page - 1) * this.pageSize, page * this.pageSize);
+    if (!wantsPending && this.emptyPage && this.emptyPage.page === page && this.emptyPage.times > 0) {
+      this.emptyPage.times -= 1;
+      users = [];
+    }
+    if (wantsPending && this.pendingEmptyTimes > 0) {
+      this.pendingEmptyTimes -= 1;
+      users = [];
+    }
     if (page > pages) {
       if (this.pastEnd === "404") return { status: 404, html: "Not Found", finalUrl: url };
       if (this.pastEnd === "repeat") users = list.slice(0, this.pageSize);
     }
 
     const pageProps: Record<string, unknown> = { users, currentGroup };
-    if (this.totalField) pageProps[this.totalField] = this.members.length + this.totalOffset;
+    if (this.totalField) pageProps[this.totalField] = this.totalValue ?? this.members.length + this.totalOffset;
     return {
       status: 200,
       finalUrl: url,
@@ -160,10 +174,15 @@ export class FakeTelegram {
   sent: string[] = [];
   down = false;
   attempts = 0;
+  /** Refuse any message containing this fragment (a message Telegram will never accept) */
+  rejectContaining: string | null = null;
 
-  send = async (text: string): Promise<{ success: boolean; message: string }> => {
+  send = async (text: string): Promise<{ success: boolean; message: string; permanent?: boolean }> => {
     this.attempts += 1;
     if (this.down) return { success: false, message: "Telegram error: fetch failed" };
+    if (this.rejectContaining && text.includes(this.rejectContaining)) {
+      return { success: false, message: "Telegram API error: 400 Bad Request", permanent: true };
+    }
     this.sent.push(text);
     return { success: true, message: "ok" };
   };

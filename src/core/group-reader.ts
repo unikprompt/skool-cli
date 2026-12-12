@@ -78,6 +78,13 @@ export interface ReadOptions {
 const DEFAULT_MAX_PAGES = 500;
 const DEFAULT_PAGE_DELAY = 400;
 
+/**
+ * Total fields specific enough to prove a read complete when the end of
+ * the list is ambiguous. Any declared total can VETO a read (fewer read
+ * than declared); only these can vouch for one.
+ */
+const VOUCHING_TOTAL_FIELDS = new Set(["totalUsers", "totalMembers", "usersTotal", "numMembers"]);
+
 /** URL variants tried for the pending requests tab, in order. */
 export const PENDING_VARIANTS: { id: string; query: string }[] = [
   { id: "tab", query: "tab=pending" },
@@ -139,6 +146,8 @@ interface WalkResult {
   ids: Set<string>;
   pagesRead: number;
   declaredTotal: number | null;
+  /** Name of the page field the total came from */
+  declaredTotalField: string | null;
   groupName: string | null;
   /** Why the walk stopped */
   ended: "empty_page" | "repeat" | "not_found" | "max_pages" | "ignored" | "error";
@@ -166,6 +175,7 @@ async function walkTab(
     ids: new Set(),
     pagesRead: 0,
     declaredTotal: null,
+    declaredTotalField: null,
     groupName: null,
     ended: "error",
     problem: null,
@@ -194,17 +204,40 @@ async function walkTab(
     result.pagesRead = page;
     if (page === 1) {
       result.declaredTotal = parsed.declaredTotal;
+      result.declaredTotalField = parsed.declaredTotalField;
       result.groupName = parsed.groupName;
     }
 
     if (parsed.users.length === 0) {
+      // Without a trustworthy total, this empty page is the ONLY proof the
+      // list ended. A hiccup that returns one empty page mid-list would cut
+      // the read short, so ask again before believing it.
+      if (page > 1 && result.declaredTotal === null) {
+        await sleep(delay);
+        const again = await fetchPage(membersUrl(baseUrl, group, query, page));
+        const reparsed = again.ok ? parseMembersPage(again.data) : null;
+        if (!reparsed || reparsed.kind !== "members" || reparsed.users.length > 0) {
+          result.problem = {
+            kind: "pagination",
+            detail: `Page ${page} came back empty once and differently on a second try`,
+          };
+          return result;
+        }
+      }
       result.ended = "empty_page";
       return result;
     }
 
     if (page === 1 && stopIfAllIn) {
+      // People already in the group cannot be pending. If half or more of
+      // this page are members, the tab parameter was ignored. Not "all": one
+      // person who joined a moment ago must not make the whole member list
+      // pass for pending requests. When in doubt this errs towards "pending
+      // unavailable" for one pass (which heals by itself) rather than towards
+      // announcing members as requests.
       const pageIds = parsed.users.map((u) => (typeof u.id === "string" ? u.id : ""));
-      if (pageIds.every((id) => id !== "" && stopIfAllIn.has(id))) {
+      const known = pageIds.filter((id) => id !== "" && stopIfAllIn.has(id)).length;
+      if (known * 2 >= pageIds.length) {
         result.ended = "ignored";
         return result;
       }
@@ -244,8 +277,15 @@ function judgeCompleteness(walk: WalkResult): { complete: boolean; problem: Read
     };
   }
   if (walk.ended === "empty_page") return { complete: true, problem: null };
-  if ((walk.ended === "repeat" || walk.ended === "not_found") && walk.declaredTotal !== null) {
-    // The total vouches for the count even though the end marker was ambiguous
+  if (
+    (walk.ended === "repeat" || walk.ended === "not_found") &&
+    walk.declaredTotal !== null &&
+    count === walk.declaredTotal &&
+    VOUCHING_TOTAL_FIELDS.has(walk.declaredTotalField ?? "")
+  ) {
+    // The end marker was ambiguous, but a member-specific total equal to
+    // the exact count read vouches for it. A generic "total" does not: it
+    // could be a page size.
     return { complete: true, problem: null };
   }
   if (walk.ended === "max_pages") {
@@ -296,7 +336,7 @@ export async function readMembers(
  * Read the pending membership requests. Needs owner or admin access.
  *
  * Skool ignores unknown URL parameters and serves the normal member list,
- * so a variant only counts if its first page is NOT made of people who are
+ * so a variant only counts if its first page is NOT mostly people who are
  * already members. `activeIds` must come from a successful member read.
  */
 export async function readPending(
@@ -335,7 +375,7 @@ export async function readPending(
     // The total on this tab may count members, not requests: do not use it.
     // A repeated page also ends the list: request lists are short, and the
     // worst case of missing a later page is a late alert, never a false one.
-    const judged = judgeCompleteness({ ...walk, declaredTotal: null });
+    const judged = judgeCompleteness({ ...walk, declaredTotal: null, declaredTotalField: null });
     const complete = judged.complete || walk.ended === "repeat" || walk.ended === "not_found";
     tried.push({ variant: variant.id, outcome: `accepted:${items.length}` });
     return {

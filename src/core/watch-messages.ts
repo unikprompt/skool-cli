@@ -30,8 +30,24 @@ function ago(iso: string | null, now: Date, lang: WatchLang): string {
   return lang === "es" ? `hace ${days} d` : `${days}d ago`;
 }
 
+/** Calendar date in the machine's own time zone (what the reader's clock says) */
 function day(iso: string | null): string {
-  return iso ? iso.slice(0, 10) : "?";
+  if (!iso) return "?";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "?";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Cut text to a number of characters without splitting an emoji in half */
+export function truncate(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** Replace unpaired surrogates, which Telegram rejects */
+export function wellFormed(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
 function tierLabel(tier: string | null, lang: WatchLang): string {
@@ -154,8 +170,8 @@ export function formatEvent(event: WatchEvent, ctx: MessageContext): string | nu
         `${es ? "Pidió entrar" : "Requested"} ${ago(p.requestedAt, ctx.now, ctx.lang)}`,
       ];
       for (const qa of p.answers.slice(0, 6)) {
-        lines.push(`<b>${es ? "P" : "Q"}:</b> ${escapeHtml(qa.question.slice(0, 200))}`);
-        lines.push(`<b>${es ? "R" : "A"}:</b> ${escapeHtml(qa.answer.slice(0, 400))}`);
+        lines.push(`<b>${es ? "P" : "Q"}:</b> ${escapeHtml(truncate(qa.question, 150))}`);
+        lines.push(`<b>${es ? "R" : "A"}:</b> ${escapeHtml(truncate(qa.answer, 300))}`);
       }
       return lines.join("\n");
     }
@@ -234,12 +250,26 @@ export function formatEvent(event: WatchEvent, ctx: MessageContext): string | nu
 /** Telegram refuses messages over 4096 characters; stay well under. */
 export const MAX_MESSAGE_LENGTH = 3500;
 
+/**
+ * Shorten an over-long block without leaving broken markup behind: the
+ * tags are dropped, the plain text is cut, and it is escaped again.
+ */
+function shrinkBlock(block: string, maxLength: number): string {
+  let chars = Array.from(stripHtml(block));
+  let out = escapeHtml(chars.join(""));
+  while (out.length > maxLength - 1 && chars.length > 0) {
+    chars = chars.slice(0, Math.floor(chars.length * 0.9));
+    out = escapeHtml(chars.join(""));
+  }
+  return `${out}…`;
+}
+
 /** Join event texts into as few messages as fit, never splitting one event. */
 export function packMessages(blocks: string[], maxLength = MAX_MESSAGE_LENGTH): string[] {
   const out: string[] = [];
   let current = "";
   for (const raw of blocks) {
-    const block = raw.length > maxLength ? `${raw.slice(0, maxLength - 1)}…` : raw;
+    const block = raw.length > maxLength ? shrinkBlock(raw, maxLength) : raw;
     if (current && current.length + 2 + block.length > maxLength) {
       out.push(current);
       current = block;
