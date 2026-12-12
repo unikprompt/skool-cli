@@ -1,6 +1,6 @@
 # Guía de la bandeja para el agente
 
-Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.0 o posterior). Qué llamar, qué devuelve y qué hacer con cada error.
+Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.1 o posterior). Qué llamar, qué devuelve y qué hacer con cada error.
 
 **Regla de oro.** Leer se puede siempre. Publicar, solo el texto exacto que Mario aprobó, y una sola vez. Si algo falla, se informa con su código: nunca se inventa contenido ni se da por vacía una bandeja que no se pudo leer.
 
@@ -119,8 +119,8 @@ Códigos de error (`error.code`, `sources.*.problem.kind` y `error.code` de `rep
 
 | Código | Significa | Qué hacer |
 |--------|-----------|-----------|
-| `no_session` | No hay sesión guardada en esta máquina | Avisa: Mario debe correr `skool login`. No reintentes |
-| `session_expired` | La sesión de Skool venció | Avisa: Mario debe correr `skool login`. No reintentes hasta que lo haga |
+| `no_session` | No hay sesión guardada en esta máquina | Avisa: Mario debe comprobar primero con `skool whoami -g GRUPO` y, si dice `FAIL`, correr `skool login`. No reintentes |
+| `session_expired` | La sesión de Skool venció | Avisa: Mario debe comprobar primero con `skool whoami -g GRUPO` y, si dice `FAIL`, correr `skool login`. No reintentes hasta que lo haga |
 | `blocked` | El cortafuegos de Skool rechazó la petición | Espera al menos 15 minutos. Si pasa 3 veces seguidas, avisa y para |
 | `rate_limited` | Skool dijo que son demasiadas peticiones | Espera al menos 15 minutos y baja la frecuencia. Avisa a Mario |
 | `no_access` | La cuenta no puede ver o comentar ahí | Avisa. No reintentes |
@@ -172,7 +172,7 @@ En solo lectura existen `skool_inbox`, `skool_inbox_done`, `skool_thread`, `skoo
 
 - No aprueba, rechaza, expulsa ni borra. No toca pagos.
 - No contesta mensajes privados.
-- No inicia sesión: eso lo hace Mario en su terminal con `skool login`.
+- No inicia sesión: eso lo hace Mario en su terminal. Primero comprueba con `skool whoami -g GRUPO`; solo si dice `FAIL` corre `skool login`. Si la sesión guardada sigue activa, `login` lo dice y no cambia nada.
 - No edita ni borra un comentario ya publicado.
 
 ## 8. Dónde guarda las cosas

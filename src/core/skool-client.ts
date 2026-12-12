@@ -23,6 +23,7 @@ import type {
   ChatChannel,
   ChatMessage,
 } from "./types.js";
+import type { LoginFailure } from "./login-flow.js";
 
 /**
  * Flat lesson entry produced by walking Skool's __NEXT_DATA__ course tree.
@@ -287,15 +288,17 @@ export class SkoolClient {
   // Auth
   // ----------------------------------------------------------
 
-  /** Login to Skool with email and password */
-  async login(email: string, password: string): Promise<OperationResult> {
-    const success = await this.ops.login(email, password);
-    return {
-      success,
-      message: success
-        ? "Logged in successfully. Session cached for future use."
-        : "Login failed. Check your email and password.",
-    };
+  /**
+   * Login to Skool with email and password. Starts from a browser without
+   * the saved session, and replaces the saved session only on success.
+   * On failure `message` says what happened and where the page ended, and
+   * `code` names the reason.
+   */
+  async login(email: string, password: string): Promise<OperationResult & { code?: LoginFailure }> {
+    const result = await this.ops.login(email, password);
+    return result.ok
+      ? { success: true, message: "Logged in successfully. Session cached for future use." }
+      : { success: false, message: `Login failed. ${result.message}`, code: result.reason };
   }
 
   /** Check if the current session is valid */

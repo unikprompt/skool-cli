@@ -14,19 +14,33 @@ git fetch origin claude/optimistic-bell-tajhac
 git checkout claude/optimistic-bell-tajhac
 npm ci && npm run build
 npm install -g .
-skool --version        # debe decir 2.4.0 o posterior
+skool --version        # debe decir 2.4.1 o posterior
 npx playwright install chromium
 ```
 
 Instalado así, el programa vive en esa carpeta: no la muevas ni la borres, y si la actualizas corre de nuevo `npm run build`.
 
+Si `skool` responde «permission denied», la compilación dejó el programa sin permiso de ejecución (pasaba hasta la 2.4.0). Corre `npm run build` otra vez con la 2.4.1 o posterior y queda arreglado.
+
 ## 2. Iniciar sesión en Skool (lo haces tú)
+
+Comprueba primero si ya hay una sesión que sirve:
+
+```bash
+skool whoami -g goldfx-digger-ea-2730
+```
+
+Si dice `OK`, salta este paso. Si dice `FAIL`:
 
 ```bash
 skool login --email TU_CORREO
 ```
 
 Pide la contraseña sin mostrarla y no queda en el historial de la terminal. Usa la cuenta dueña del grupo: sin ella no se ven las solicitudes.
+
+- Si la sesión guardada todavía funciona, `login` lo dice, con su fecha de vencimiento, y no cambia nada. Para entrar de nuevo de todos modos: `skool login --email TU_CORREO --force`.
+- La sesión guardada solo se reemplaza cuando la entrada nueva salió bien. Si falla, queda la anterior.
+- Si falla, dice por qué y en qué página terminó: cortafuegos, correo o contraseña, o página cambiada. Si es el cortafuegos o Skool pide una verificación, prueba con el navegador a la vista: `SKOOL_CLI_HEADLESS=false skool login --email TU_CORREO`.
 
 ## 3. Configurar Telegram (lo haces tú)
 
@@ -93,7 +107,7 @@ skool watch-service uninstall -g goldfx-digger-ea-2730
 | ⏳ La sesión vence pronto | Tres días antes, si Skool lo indica |
 | 📋 Resumen diario | Una vez al día |
 
-Si llega "la sesión de Skool venció": corre `skool login --email TU_CORREO` y se recupera solo.
+Si llega "la sesión de Skool venció": comprueba primero con `skool whoami -g goldfx-digger-ea-2730`. Si dice `FAIL`, corre `skool login --email TU_CORREO` y el vigía se recupera solo.
 
 ## 8. Para el proyecto de licencias
 

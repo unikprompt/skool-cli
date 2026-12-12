@@ -272,7 +272,7 @@ Rules:
 - Check `status` first. On `failed`, report `error.code` (`session_expired`, `blocked`, `rate_limited`, `structure_changed`, ...) and follow `error.hint`. Never treat a failed read as an empty inbox, and never invent content.
 - Never publish without the owner's approval of that exact text. Show them the dry run. If the owner sends back an edited text, that text is the approved one: preview it again unchanged and publish it with the new fingerprint.
 - On `unknown_outcome` do not resend: read the conversation with `thread` first.
-- `session_expired` / `no_session`: the owner runs `skool login` themselves. Do not ask for the password.
+- `session_expired` / `no_session`: the owner checks with `skool whoami -g GROUP` and, if it says FAIL, runs `skool login` themselves. Do not ask for the password.
 - When reporting on a real group to anyone but the owner, give counts, not names or texts.
 - MCP: start the server with `--read-only` (writing tools do not exist). `--read-only --allow-reply` adds only `skool_reply`.
 - Full guide (Spanish): `docs/GUIA-BANDEJA.md`.
@@ -386,7 +386,8 @@ export SKOOL_CLI_NO_UPDATE_CHECK=true  # Disable update notifications
 |-------|----------|
 | "Browser not found" | `npx playwright install chromium` |
 | Login fails | Try `SKOOL_CLI_HEADLESS=false npx skool-cli login -e EMAIL -p PASS` to see browser |
-| Session expired | Run `npx skool-cli login` again |
+| Session expired | Check first with `npx skool-cli whoami -g GROUP`; if it says FAIL, run `npx skool-cli login` again (it keeps the saved session unless the new sign-in works; `--force` signs in even if the session is still active) |
+| `skool`: permission denied | A build before 2.4.1 left the program without execute permission: run `npm run build` again, or `chmod +x dist/cli.js dist/mcp/server.js` |
 | Title too long | Auto-truncated to 50 chars (Skool limit) |
 | Image not showing | URL must allow hotlinking (no auth-gated or CDN-blocked URLs) |
 | Bold/italic not rendering | Use markdown: `**bold**` and `*italic*` |

@@ -17,10 +17,13 @@ skool login --email you@email.com --password yourpass
 ### Authentication
 
 ```bash
+skool whoami -g my-community                    # is the saved session still good?
 skool login --email you@email.com               # asks for the password, hidden
 skool login --email you@email.com --password yourpass
-skool whoami --group my-community
+skool login --email you@email.com --force       # sign in again even if the saved session still works
 ```
+
+`skool login` signs in from a browser that does not carry the saved session, and replaces the saved session only when the new sign-in worked. If the saved session is still accepted it says so, with its expiry date, and changes nothing. When it fails it says why (firewall or verification page, rejected email or password, changed page) and at which address and page title the browser ended, with a non-zero exit code.
 
 ### Courses
 
@@ -270,7 +273,7 @@ Things to know:
 - It runs only while the Mac is **on, awake and logged in**. Passes missed during sleep are not replayed; the next pass compares against the last saved snapshot, so joins and departures that happened meanwhile are still reported.
 - If the daily summary stops arriving, the watcher is not running.
 - Logs: `~/.skool-cli/logs/watch-<group>.log` (one line per pass, rotated at 2 MB) and `watch-<group>.launchd.log` (crashes).
-- When the session expires you get a Telegram alert; run `skool login` again and the watcher recovers on its own.
+- When the session expires you get a Telegram alert; check with `skool whoami`, run `skool login` again if it says FAIL, and the watcher recovers on its own.
 - The plist stores absolute paths to `node` and `skool-cli` (a stable path such as `/opt/homebrew/bin/node` is preferred over a versioned one). If either stops existing after an upgrade, launchd cannot start the watcher and **nothing can alert you**: `skool watch-service status` and `skool watch-doctor` check both paths, and the daily summary going quiet is the sign. Run `install` again after reinstalling Node or skool-cli.
 - Chromium (`npx playwright install chromium`) must be installed for the same user. Only when Skool's firewall challenges a request, the watcher opens Skool's home page in a headless browser for a few seconds (the page's own scripts run, as in any visit) to obtain a fresh firewall token. It does not click or submit anything.
 

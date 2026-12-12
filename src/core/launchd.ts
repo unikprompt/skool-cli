@@ -6,8 +6,8 @@
  * hang across a sleep, and a crashed pass is simply followed by the next.
  */
 
-import { existsSync, realpathSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 
 export interface LaunchAgentOptions {
   group: string;
@@ -133,4 +133,31 @@ export function plistProgramPaths(plist: string): string[] {
   return [...block[1].matchAll(/<string>([^<]*)<\/string>/g)]
     .slice(0, 2)
     .map((m) => m[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+}
+
+/** What stops a program file from being run, if anything */
+export function runnableProblem(path: string): "missing" | "not_executable" | null {
+  if (!existsSync(path)) return "missing";
+  try {
+    accessSync(path, constants.X_OK);
+    return null;
+  } catch {
+    return "not_executable";
+  }
+}
+
+/**
+ * The files behind the `skool` and `skool-mcp-server` commands, given the
+ * path of the CLI entry. After a build that left them without execute
+ * permission the commands answer "permission denied".
+ */
+export function commandFiles(cliPath: string): string[] {
+  return [cliPath, join(dirname(cliPath), "mcp", "server.js")];
+}
+
+/** One line per command file that cannot be executed, with the fix */
+export function commandFileWarnings(cliPath: string): string[] {
+  return commandFiles(cliPath)
+    .filter((file) => runnableProblem(file) === "not_executable")
+    .map((file) => `${file} has no permission to execute, so its command answers "permission denied". Fix: chmod +x "${file}" (or run: npm run build)`);
 }

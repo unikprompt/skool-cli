@@ -1,5 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, HEADLESS, DEFAULT_TIMEOUT } from "./config.js";
 
@@ -19,6 +19,8 @@ export class BrowserManager {
   private page: Page | null = null;
   private closing = false;
   private handlersRegistered = false;
+  /** Next browser starts without the saved session (used to sign in from scratch) */
+  private clean = false;
 
   /** Get (or create) the reusable page */
   async getPage(): Promise<Page> {
@@ -51,7 +53,7 @@ export class BrowserManager {
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       };
 
-      if (existsSync(AUTH_STATE_PATH)) {
+      if (!this.clean && existsSync(AUTH_STATE_PATH)) {
         contextOptions.storageState = AUTH_STATE_PATH;
       }
 
@@ -80,7 +82,25 @@ export class BrowserManager {
     return this.page;
   }
 
-  /** Save current auth state (cookies + localStorage) to disk */
+  /**
+   * Close the browser so the next one starts over: `clean: true` without
+   * the saved session (to sign in from scratch), `clean: false` with it.
+   */
+  async restart(options: { clean: boolean }): Promise<void> {
+    await this.close();
+    this.clean = options.clean;
+  }
+
+  /** The current browser context, once a page has been opened */
+  getContext(): BrowserContext | null {
+    return this.context;
+  }
+
+  /**
+   * Save current auth state (cookies + localStorage) to disk. The file is
+   * written whole under another name and then swapped in, so a failure
+   * half-way never leaves a damaged or empty session behind.
+   */
   async saveAuthState(): Promise<void> {
     if (!this.context) return;
 
@@ -88,7 +108,12 @@ export class BrowserManager {
       mkdirSync(DATA_DIR, { recursive: true });
     }
 
-    await this.context.storageState({ path: AUTH_STATE_PATH });
+    const state = await this.context.storageState();
+    const tmp = `${AUTH_STATE_PATH}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state), { encoding: "utf-8", mode: 0o600 });
+    renameSync(tmp, AUTH_STATE_PATH);
+    // What is on disk is this browser's session now
+    this.clean = false;
   }
 
   /** Check if saved auth state exists on disk */

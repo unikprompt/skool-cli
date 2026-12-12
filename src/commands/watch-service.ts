@@ -12,7 +12,9 @@ import {
   launchAgentLabel,
   launchAgentPath,
   launchdLogPath,
+  commandFileWarnings,
   plistProgramPaths,
+  runnableProblem,
   stableNodePath,
   type LaunchAgentOptions,
 } from "../core/launchd.js";
@@ -156,13 +158,19 @@ export const watchServiceCommand = new Command("watch-service")
         // "Loaded" says nothing about whether it can still run: check what it would execute
         let runnable = existsSync(plistPath);
         if (existsSync(plistPath)) {
-          for (const path of plistProgramPaths(readFileSync(plistPath, "utf-8"))) {
-            const there = existsSync(path);
-            if (!there) runnable = false;
-            console.log(`  ${there ? "ok     " : "MISSING"} ${path}`);
-          }
-          if (!runnable) console.log(`A path it runs is gone (Node or skool-cli was moved or upgraded). Run install again.`);
+          const paths = plistProgramPaths(readFileSync(plistPath, "utf-8"));
+          paths.forEach((path, index) => {
+            const problem = runnableProblem(path);
+            // The first path is Node itself and must be executable; the script it is given only has to exist
+            const broken = problem === "missing" || (index === 0 && problem === "not_executable");
+            if (broken) runnable = false;
+            console.log(`  ${broken ? (problem === "missing" ? "MISSING" : "NO EXEC") : "ok     "} ${path}`);
+          });
+          if (!runnable) console.log(`A path it runs is gone or cannot run (Node or skool-cli was moved or upgraded). Run install again.`);
         }
+        // The commands themselves: a build can leave them without permission to execute
+        const warnings = commandFileWarnings(fileURLToPath(new URL("../cli.js", import.meta.url)));
+        for (const warning of warnings) console.log(`WARNING: ${warning}`);
         // And whether it actually has been running
         let recent = false;
         try {
@@ -177,7 +185,7 @@ export const watchServiceCommand = new Command("watch-service")
         console.log(`Watcher log: ${logPath(opts.group)}`);
         console.log(`Crash log:   ${launchdLogPath(opts.group, getDataDir())}`);
         console.log(`For the last result: skool watch-status -g ${opts.group}`);
-        process.exit(loaded && runnable ? 0 : 1);
+        process.exit(loaded && runnable && warnings.length === 0 ? 0 : 1);
         return;
       }
       default:

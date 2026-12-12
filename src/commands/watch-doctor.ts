@@ -8,7 +8,8 @@ import { probeUsers, probeValues, tierCandidates, type ProbeField } from "../cor
 import { loadTierConfig } from "../core/watch-runner.js";
 import { CorruptStateError, loadState, logPath, tierConfigPath } from "../core/watch-state.js";
 import { loadTelegramConfig, sendTelegramMessage } from "../core/telegram.js";
-import { launchAgentLabel, launchAgentPath, plistProgramPaths } from "../core/launchd.js";
+import { commandFileWarnings, launchAgentLabel, launchAgentPath, plistProgramPaths, runnableProblem } from "../core/launchd.js";
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 
 function countBy<T>(items: T[], key: (item: T) => string): Record<string, number> {
@@ -237,6 +238,17 @@ export const watchDoctorCommand = new Command("watch-doctor")
         if (!sent.success) problems.push("Telegram test failed");
       }
 
+      // The commands themselves: a build can leave them without permission to execute
+      const commandWarnings = commandFileWarnings(fileURLToPath(new URL("../cli.js", import.meta.url)));
+      report.commandFiles = { notExecutable: commandWarnings.length };
+      if (commandWarnings.length > 0) {
+        out("\nProgram");
+        for (const warning of commandWarnings) {
+          out(`  BROKEN: ${warning}`);
+          problems.push(warning);
+        }
+      }
+
       // LaunchAgent
       if (process.platform === "darwin") {
         const plist = launchAgentPath(group, homedir());
@@ -247,15 +259,19 @@ export const watchDoctorCommand = new Command("watch-doctor")
         } catch {
           loaded = false;
         }
+        // Node itself must be executable; the script it is given only has to exist
         const missing = existsSync(plist)
-          ? plistProgramPaths(readFileSync(plist, "utf-8")).filter((p) => !existsSync(p))
+          ? plistProgramPaths(readFileSync(plist, "utf-8")).filter((p, index) => {
+              const problem = runnableProblem(p);
+              return problem === "missing" || (index === 0 && problem === "not_executable");
+            })
           : [];
         report.launchAgent = { installed: existsSync(plist), loaded, missingPaths: missing.length };
         out("\nLaunchAgent");
         out(`  installed: ${existsSync(plist) ? "yes" : "no"}; loaded: ${loaded ? "yes" : "no"}`);
         if (missing.length > 0) {
-          out(`  BROKEN: it runs a path that no longer exists (${missing.join(", ")}). Run: skool watch-service install -g ${group}`);
-          problems.push("LaunchAgent points at a missing path: run `skool watch-service install` again");
+          out(`  BROKEN: it runs a path that no longer exists or cannot run (${missing.join(", ")}). Run: skool watch-service install -g ${group}`);
+          problems.push("LaunchAgent points at a path that is missing or cannot run: run `skool watch-service install` again");
         }
         if (!loaded) out(`  to run unattended: skool watch-service install -g ${group}`);
       }

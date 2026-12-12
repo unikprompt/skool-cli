@@ -6,6 +6,7 @@ import {
   MAX_TITLE_LENGTH,
   DEFAULT_TIMEOUT,
 } from "./config.js";
+import { performLogin, playwrightLoginDriver, type LoginResult } from "./login-flow.js";
 
 /**
  * Low-level page operations for Skool automation.
@@ -90,42 +91,38 @@ export class PageOps {
   // Login
   // ----------------------------------------------------------
 
-  /** Perform login with email and password */
-  async login(email: string, password: string): Promise<boolean> {
-    const page = await this.page();
-
-    await this.goto("login");
-
-    // Fill email
-    const emailInput = page.locator(
-      'input[name="email"], input[type="email"]'
-    );
-    await emailInput.first().fill(email);
-
-    // Fill password
-    const passwordInput = page.locator(
-      'input[name="password"], input[type="password"]'
-    );
-    await passwordInput.first().fill(password);
-
-    // Submit
-    const submitBtn = page.locator('button[type="submit"]');
-    await submitBtn.first().click();
-
-    // Wait for navigation away from login page
+  /**
+   * Sign in with email and password, in a browser that does NOT carry the
+   * saved session (with it, Skool skips the login form). The saved session
+   * is replaced only if the new sign-in worked. Never throws.
+   */
+  async login(email: string, password: string): Promise<LoginResult> {
+    let result: LoginResult;
     try {
-      await page.waitForURL((url) => !url.pathname.includes("/login"), {
-        timeout: DEFAULT_TIMEOUT,
-      });
-      await page.waitForTimeout(3000);
-
-      // Save auth state to disk so it persists across CLI invocations
-      await this.browser.saveAuthState();
-
-      return true;
-    } catch {
-      return false;
+      await this.browser.restart({ clean: true });
+      const page = await this.page();
+      const context = this.browser.getContext();
+      if (!context) throw new Error("Browser context not initialized");
+      result = await performLogin(
+        playwrightLoginDriver(page, context, {
+          loginUrl: `${SKOOL_BASE_URL}/login`,
+          save: () => this.browser.saveAuthState(),
+        }),
+        email,
+        password,
+        { accept: DEFAULT_TIMEOUT }
+      );
+    } catch (error) {
+      result = {
+        ok: false,
+        reason: "error",
+        where: null,
+        message: `The browser could not be started (${(error as Error).message.split("\n")[0]}). The saved session was not changed.`,
+      };
     }
+    // After a failed attempt, go back to a browser that carries the saved session
+    if (!result.ok) await this.browser.restart({ clean: false });
+    return result;
   }
 
   // ----------------------------------------------------------
