@@ -127,6 +127,22 @@ describe("skool-mcp-server tools", () => {
     expect(thread.doc).toMatchObject({ ok: false, error: { code: "session_expired" } });
   });
 
+  it("skool_check_session tells an active session from an account that can see the group", async () => {
+    const mcp = await connect({ readOnly: true });
+    const ok = await mcp.call("skool_check_session", { group: GROUP });
+    expect(ok.text).toBe(`OK: Session is active, and this account can see the group "${GROUP}".`);
+
+    // The session of another account: active, and blind to this group
+    h.site.mode = "not_a_member";
+    const wrong = await mcp.call("skool_check_session", { group: GROUP });
+    expect(wrong.text).toContain("FAIL: Session is active, but this account cannot see the group");
+    expect(wrong.text).toContain("skool login --force");
+
+    h.site.sessionValid = "expired";
+    expect((await mcp.call("skool_check_session", { group: GROUP })).text).toBe("FAIL: Session expired. Run: skool login");
+    expect(h.seen.every((r) => r.method === "GET")).toBe(true);
+  });
+
   it("with reply allowed: publishes only what was previewed", async () => {
     const mcp = await connect({ readOnly: true, allowReply: true });
     const args = { group: GROUP, post: post.slug, to: top.id, text: "Gracias por compartirlo." };

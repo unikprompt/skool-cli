@@ -269,9 +269,10 @@ describe("the inbox", () => {
   it("finds comments through notifications when the feed does not say which posts have news", async () => {
     site.countField = null;
     site.lastCommentField = null;
+    // Posts that say nothing about comments are not a problem by themselves:
+    // that is also what a community without comments looks like
     const first = await run();
-    expect(first.status).toBe("degraded");
-    expect(first.sources.threads.problem).toMatchObject({ kind: "structure_changed" });
+    expect(first.status).toBe("ok");
 
     const comment = site.addComment(welcome, beto, `Una pregunta para ${mention(owner)}`, T(20));
     site.addNotification("mention-comment", site.commentLink(welcome, comment), T(20));
@@ -281,6 +282,9 @@ describe("the inbox", () => {
     expect(report.items[0]).toMatchObject({ mentionsMe: true, toMe: true });
     // Only the conversation the notification pointed at was read
     expect(site.requests.filter((r) => r.url.includes(question.slug))).toEqual([]);
+    // Now there is proof: a post with comments that the feed says nothing about
+    expect(report.status).toBe("degraded");
+    expect(report.sources.threads.problem).toMatchObject({ kind: "structure_changed" });
   });
 
   it("follows a notification to a post it had never seen", async () => {

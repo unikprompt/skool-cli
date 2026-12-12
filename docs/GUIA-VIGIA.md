@@ -14,7 +14,7 @@ git fetch origin claude/optimistic-bell-tajhac
 git checkout claude/optimistic-bell-tajhac
 npm ci && npm run build
 npm install -g .
-skool --version        # debe decir 2.4.1 o posterior
+skool --version        # debe decir 2.4.2 o posterior
 npx playwright install chromium
 ```
 
@@ -30,13 +30,21 @@ Comprueba primero si ya hay una sesión que sirve:
 skool whoami -g goldfx-digger-ea-2730
 ```
 
-Si dice `OK`, salta este paso. Si dice `FAIL`:
+`whoami` responde dos cosas: si la sesión sigue activa y si esa cuenta ve el grupo. Si dice `OK`, salta este paso. Si dice `FAIL`:
 
 ```bash
 skool login --email TU_CORREO
 ```
 
 Pide la contraseña sin mostrarla y no queda en el historial de la terminal. Usa la cuenta dueña del grupo: sin ella no se ven las solicitudes.
+
+Si `whoami` dice «Session is active, but this account cannot see the group», la sesión guardada es de otra cuenta de Skool. Entra con la cuenta dueña, forzando el cambio:
+
+```bash
+skool login --email CORREO_DE_LA_CUENTA_DUEÑA --force
+```
+
+Sobre el total de miembros: Skool no cuenta a los administradores en el total de la página (un grupo con solo su dueño dice 0). Por eso `watch-doctor` puede leer más personas de las que Skool declara, y eso es normal: la prueba de que la lista se leyó entera es la página vacía que viene después de la última.
 
 - Si la sesión guardada todavía funciona, `login` lo dice, con su fecha de vencimiento, y no cambia nada. Para entrar de nuevo de todos modos: `skool login --email TU_CORREO --force`.
 - La sesión guardada solo se reemplaza cuando la entrada nueva salió bien. Si falla, queda la anterior.
@@ -108,6 +116,8 @@ skool watch-service uninstall -g goldfx-digger-ea-2730
 | 📋 Resumen diario | Una vez al día |
 
 Si llega "la sesión de Skool venció": comprueba primero con `skool whoami -g goldfx-digger-ea-2730`. Si dice `FAIL`, corre `skool login --email TU_CORREO` y el vigía se recupera solo.
+
+Si llega "la sesión está activa, pero es de una cuenta que no puede ver este grupo": la sesión guardada es de otra cuenta. Corre `skool login --email CORREO_DE_LA_CUENTA_DUEÑA --force`.
 
 ## 8. Para el proyecto de licencias
 

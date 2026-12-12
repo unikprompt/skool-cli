@@ -75,6 +75,12 @@ export class FakeSkool {
   pendingEmptyTimes = 0;
   /** Override the declared total with a fixed number (e.g. a field that is really the page size) */
   totalValue: number | null = null;
+  /**
+   * As seen on the live site (2026-12-12): the page says how many admins
+   * the group has (`totalAdmins`) and leaves them OUT of its member totals,
+   * while the list itself carries everybody. null = the page says nothing.
+   */
+  adminsApart: number | null = null;
   requests: string[] = [];
 
   private html(nextData: unknown): string {
@@ -138,7 +144,10 @@ export class FakeSkool {
     }
 
     const pageProps: Record<string, unknown> = { users, currentGroup };
-    if (this.totalField) pageProps[this.totalField] = this.totalValue ?? this.members.length + this.totalOffset;
+    if (this.totalField) {
+      pageProps[this.totalField] = this.totalValue ?? this.members.length + this.totalOffset - (this.adminsApart ?? 0);
+    }
+    if (this.adminsApart !== null) pageProps.totalAdmins = this.adminsApart;
     return {
       status: 200,
       finalUrl: url,

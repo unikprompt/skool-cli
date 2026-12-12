@@ -57,7 +57,7 @@ export const loginCommand = new Command("login")
         if (status === "valid") {
           console.log(
             `OK: A session is already active (it expires on ${when(expires)}). Nothing was changed.\n` +
-              "Use --force to sign in again."
+              "Use --force to sign in again (for example, with another account: `skool whoami -g GROUP` tells whether this one can see your group)."
           );
           code = 0;
           return;

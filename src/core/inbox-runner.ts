@@ -139,7 +139,8 @@ export interface InboxReport {
 const HINTS: Record<InboxError["code"], string> = {
   no_session: "There is no saved Skool session on this machine. The owner must run `skool login` in a terminal.",
   session_expired: "The Skool session expired. The owner must run `skool login` in a terminal. Do not retry until then.",
-  no_access: "This account cannot see that group or page. Check the group slug and the account.",
+  no_access:
+    "The saved session is of an account that cannot see this group (or the group name is wrong). The owner must sign in with the account that owns the group: `skool login --force` in a terminal. Do not retry until then.",
   blocked: "Skool's firewall refused the request. Wait at least 15 minutes before trying again; do not retry in a loop.",
   rate_limited: "Skool said there were too many requests. Wait at least 15 minutes before trying again.",
   not_found: "That post or page does not exist or is not visible. Check the link or id.",
@@ -318,6 +319,43 @@ export function itemsFromChat(
     });
   });
   return items;
+}
+
+export type ChannelList =
+  | { kind: "list"; channels: unknown[] }
+  /** No list at all: what Skool sends to an account that has no private conversations */
+  | { kind: "none" }
+  /** Not the list this program knows (another type, or a list under another name) */
+  | { kind: "unknown"; detail: string };
+
+/**
+ * The private conversations in Skool's answer.
+ *
+ * Seen on the real site: an account without conversations gets an answer
+ * with no `channels` list. That is an empty inbox, not a changed API. It
+ * is only called unknown when there is a sign of a change: `channels` has
+ * another type, or the answer carries a non-empty list under another name.
+ */
+export function parseChannelList(data: Record<string, unknown>): ChannelList {
+  const raw = data.channels;
+  if (Array.isArray(raw)) return { kind: "list", channels: raw };
+  if (raw !== undefined && raw !== null) {
+    return { kind: "unknown", detail: `The conversations answer has "channels" as ${typeof raw}, not as a list` };
+  }
+  const other = Object.entries(data).find(([, v]) => Array.isArray(v) && v.length > 0);
+  if (other) {
+    return { kind: "unknown", detail: `The conversations answer has no "channels" list, but a list called "${other[0]}"` };
+  }
+  return { kind: "none" };
+}
+
+/** The top-level shape of an API answer: key names and value types, never values */
+export function describeAnswer(data: Record<string, unknown>): string {
+  const parts = Object.entries(data).map(([k, v]) => {
+    const type = v === null ? "null" : Array.isArray(v) ? `list(${v.length})` : typeof v;
+    return `${k}: ${type}`;
+  });
+  return parts.length > 0 ? `{ ${parts.join(", ")} }` : "{ } (an empty object)";
 }
 
 export interface NotificationLite {
@@ -560,7 +598,12 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
     // ---- 1. The feed: new posts, and which posts have new comments -------------
     const feedSeen = new Map<string, ThreadPost>();
     let feedProblem: CommunityProblem | null = null;
-    let feedSaysComments = false;
+    // Posts that show neither a comment count nor a last-comment time. Skool
+    // does that for a post without comments, so on its own it means "zero".
+    const silentPosts: ThreadPost[] = [];
+    // Until the feed has shown those fields once, it is not proven that this
+    // program reads them where Skool puts them: look at posts in other ways too.
+    const fieldsProven = () => Boolean(state.feedCommentFieldsSeenAt);
     const maxPages = Math.max(1, options.maxFeedPages ?? 3);
     for (let page = 1; page <= maxPages; page++) {
       const feed = await readFeedPage(t, group, page);
@@ -576,7 +619,11 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
       let sawQuietPost = false;
       for (const post of fresh) {
         feedSeen.set(post.id, post);
-        if (post.commentCount !== null || post.lastCommentAt !== null) feedSaysComments = true;
+        const silent = post.commentCount === null && post.lastCommentAt === null;
+        if (silent) silentPosts.push(post);
+        else if (!state.feedCommentFieldsSeenAt && ((post.commentCount ?? 0) > 0 || post.lastCommentAt !== null)) {
+          state.feedCommentFieldsSeenAt = nowIso;
+        }
         const known = state.posts[post.id];
         let news = false;
         if (!known) {
@@ -584,7 +631,14 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
           if (item) news = true;
           add([item]);
           const recent = post.createdAt !== null && post.createdAt > since;
-          const dirty = post.lastCommentAt !== null ? post.lastCommentAt > since : recent && (post.commentCount ?? 0) > 0;
+          const dirty =
+            post.lastCommentAt !== null
+              ? post.lastCommentAt > since
+              : recent &&
+                ((post.commentCount ?? 0) > 0 ||
+                  // Says nothing about comments, and it is not proven yet that
+                  // silence means zero: read it once to be sure
+                  (silent && !fieldsProven()));
           if (dirty) news = true;
           state.posts[post.id] = {
             slug: post.slug,
@@ -592,6 +646,7 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
             // Counts are recorded once the comments have really been read
             commentCount: dirty ? null : post.commentCount,
             lastCommentAt: dirty ? null : post.lastCommentAt,
+            updatedAt: post.updatedAt,
             dirty,
             ...(dirty ? { dirtySince: nowIso } : {}),
             checkedAt: dirty ? null : nowIso,
@@ -603,9 +658,18 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
             post.lastCommentAt !== null &&
             post.lastCommentAt > since &&
             (known.lastCommentAt === null || post.lastCommentAt > known.lastCommentAt);
-          const moreComments =
-            post.commentCount !== null && known.commentCount !== null && post.commentCount > known.commentCount;
-          if (newerComment || moreComments) {
+          // No count remembered means zero: that is what Skool's silence stands for
+          const moreComments = post.commentCount !== null && post.commentCount > (known.commentCount ?? 0);
+          // The post says nothing about comments but Skool changed it since the
+          // last look. Until silence is proven to mean zero, that may be a comment.
+          const changedSilently =
+            silent &&
+            !fieldsProven() &&
+            post.updatedAt !== null &&
+            post.updatedAt > since &&
+            typeof known.updatedAt === "string" &&
+            post.updatedAt > known.updatedAt;
+          if (newerComment || moreComments || changedSilently) {
             news = true;
             if (!known.dirty) {
               known.dirty = true;
@@ -614,7 +678,12 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
           } else if (!known.dirty && post.commentCount !== null && known.commentCount !== null && post.commentCount < known.commentCount) {
             // A comment was deleted: remember the lower number, or the next new one would go unnoticed
             known.commentCount = post.commentCount;
+          } else if (!known.dirty && silent && fieldsProven() && (known.commentCount ?? 0) > 0) {
+            // It had comments and now says nothing: they were all deleted
+            known.commentCount = 0;
+            known.lastCommentAt = null;
           }
+          known.updatedAt = post.updatedAt ?? known.updatedAt ?? null;
         }
         if (!news && !post.pinned) sawQuietPost = true;
       }
@@ -712,8 +781,13 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
       const record: TrackedPost = {
         slug: post.slug || job.slug,
         title: post.title,
-        commentCount: post.commentCount ?? seen?.commentCount ?? previous?.commentCount ?? null,
+        commentCount:
+          post.commentCount ??
+          seen?.commentCount ??
+          // Skool gave no number: a whole read is as good as one
+          (read.complete ? read.thread.comments.length : (previous?.commentCount ?? null)),
         lastCommentAt: later(later(post.lastCommentAt, seen?.lastCommentAt ?? null), newestComment),
+        updatedAt: seen?.updatedAt ?? post.updatedAt ?? previous?.updatedAt ?? null,
         dirty: false,
         checkedAt: nowIso,
       };
@@ -735,10 +809,14 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
     }
     if (todo.length > 0 || threadsProblem) mark("threads", threadsProblem);
     else report.sources.threads = { ok: true, skipped: false, problem: null };
-    if (!feedSaysComments && feedSeen.size > 0 && !threadsProblem) {
+    // A post that says nothing about comments has none: an empty community is
+    // not a problem. It is one only with proof: a post whose comments were
+    // read, while the feed has never shown a count or a time for any post.
+    const hidden = fieldsProven() ? [] : silentPosts.filter((p) => (state.posts[p.id]?.commentCount ?? 0) > 0);
+    if (hidden.length > 0 && !threadsProblem) {
       mark("threads", {
         kind: "structure_changed",
-        detail: "The feed does not say how many comments each post has, so new comments can only be found through notifications",
+        detail: `The feed does not say how many comments a post has, even for ${hidden.length} post(s) that have comments. New comments are found through notifications and post changes only; run \`skool inbox-doctor --shape\` and report its output`,
       });
     }
 
@@ -746,14 +824,21 @@ export async function runInbox(deps: InboxDeps, options: InboxOptions): Promise<
     if (options.messages !== false && !stopped) {
       let messagesProblem: CommunityProblem | null = null;
       const res = await t.api("/self/chat-channels?offset=0&limit=30&last=true&unread-only=false");
+      const listed = res.ok ? parseChannelList(res.data) : null;
       if (!res.ok) {
         messagesProblem = apiProblem(res);
-      } else if (!Array.isArray(res.data.channels)) {
-        messagesProblem = { kind: "structure_changed", detail: "The conversations answer has no list" };
+      } else if (listed?.kind === "unknown") {
+        messagesProblem = { kind: "structure_changed", detail: listed.detail };
+      } else if (listed?.kind === "none" && Object.keys(state.channels).length > 0) {
+        // No list where there were conversations before: that is not an empty inbox
+        messagesProblem = {
+          kind: "structure_changed",
+          detail: `The conversations answer has no list, though this account had conversations before. The answer was ${describeAnswer(res.data)}`,
+        };
       } else {
         let readChannels = 0;
         const maxChannels = Math.max(0, options.maxChannels ?? 5);
-        for (const raw of res.data.channels) {
+        for (const raw of listed?.kind === "list" ? listed.channels : []) {
           const ch = rec(raw);
           const channelId = typeof ch.id === "string" ? ch.id : "";
           if (!channelId) continue;

@@ -6,6 +6,7 @@ import { SkoolApi, skoolDescToHtml } from "./skool-api.js";
 import { markdownToHtml, structuredContentToHtml } from "./html-generator.js";
 import type { ApiResult } from "./api-fetch.js";
 import type { PageFetch, SessionInfo } from "./page-fetch.js";
+import { checkGroupAccess, type GroupAccess, type GroupAccessCode } from "./group-access.js";
 import type {
   CreateCourseOptions,
   CreateLessonOptions,
@@ -301,16 +302,27 @@ export class SkoolClient {
       : { success: false, message: `Login failed. ${result.message}`, code: result.reason };
   }
 
-  /** Check if the current session is valid */
-  async checkSession(groupSlug: string): Promise<OperationResult> {
-    await this.ops.gotoCommunity(groupSlug);
-    const authenticated = await this.ops.isAuthenticated();
-    return {
-      success: authenticated,
-      message: authenticated
-        ? "Session is active."
-        : "Session expired. Run: skool login",
-    };
+  /**
+   * Check the saved session AND whether its account can see this group.
+   * They are different things: a session of another Skool account is
+   * active and still sees nothing of the group. No browser: one API call
+   * and the group page, with the saved session.
+   */
+  async checkGroupAccess(groupSlug: string): Promise<GroupAccess> {
+    return checkGroupAccess(
+      {
+        hasSavedSession: () => this.api.getSessionInfo().hasAuthCookie,
+        checkSession: () => this.api.checkSessionStatus(),
+        fetchPage: (url) => this.api.fetchPageData(url),
+      },
+      groupSlug
+    );
+  }
+
+  /** Check that the session is active and that its account can see the group */
+  async checkSession(groupSlug: string): Promise<OperationResult & { code: GroupAccessCode }> {
+    const access = await this.checkGroupAccess(groupSlug);
+    return { success: access.ok, message: access.message, code: access.code };
   }
 
   // ----------------------------------------------------------

@@ -1,6 +1,6 @@
 # Guía de la bandeja para el agente
 
-Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.1 o posterior). Qué llamar, qué devuelve y qué hacer con cada error.
+Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.2 o posterior). Qué llamar, qué devuelve y qué hacer con cada error.
 
 **Regla de oro.** Leer se puede siempre. Publicar, solo el texto exacto que Mario aprobó, y una sola vez. Si algo falla, se informa con su código: nunca se inventa contenido ni se da por vacía una bandeja que no se pudo leer.
 
@@ -123,7 +123,7 @@ Códigos de error (`error.code`, `sources.*.problem.kind` y `error.code` de `rep
 | `session_expired` | La sesión de Skool venció | Avisa: Mario debe comprobar primero con `skool whoami -g GRUPO` y, si dice `FAIL`, correr `skool login`. No reintentes hasta que lo haga |
 | `blocked` | El cortafuegos de Skool rechazó la petición | Espera al menos 15 minutos. Si pasa 3 veces seguidas, avisa y para |
 | `rate_limited` | Skool dijo que son demasiadas peticiones | Espera al menos 15 minutos y baja la frecuencia. Avisa a Mario |
-| `no_access` | La cuenta no puede ver o comentar ahí | Avisa. No reintentes |
+| `no_access` | La sesión está activa, pero es de una cuenta que no puede ver este grupo (o no puede comentar ahí) | Avisa: Mario debe entrar con la cuenta dueña del grupo (`skool login --force`) y comprobar con `skool whoami -g GRUPO`. No reintentes |
 | `not_found` | El post o comentario no existe o se borró | Marca el elemento como atendido y sigue |
 | `network` | Falló la red | Reintenta en la próxima pasada |
 | `http_error` | Skool respondió con error | Reintenta en la próxima pasada. Si dura más de una hora, avisa |
@@ -190,6 +190,16 @@ skool inbox-doctor -g GRUPO        # solo imprime conteos y nombres de campos; s
 skool inbox -g GRUPO --json        # primera pasada: toma el punto de partida
 ```
 
-Si `inbox-doctor` marca `FAIL` en algo, esa parte no funciona todavía y hay que ajustarla. La lista de supuestos sin verificar está en `docs/INBOX.md`.
+`inbox-doctor` da tres resultados por comprobación:
+
+- `OK`: se leyó y tiene la forma esperada.
+- `N/A`: sin datos para comprobar. El grupo todavía no tiene con qué probar esa parte (ningún comentario, ninguna conversación privada). No es un fallo y el comando termina bien.
+- `FAIL`: esa parte no se pudo leer o Skool la manda con otra forma. Hay que ajustarla.
+
+Una comunidad vacía no es una comunidad rota: sin comentarios y sin conversaciones privadas, `inbox` responde `ok` con cero elementos.
+
+`skool whoami -g GRUPO` responde dos cosas: si la sesión sigue activa y si esa cuenta ve el grupo. Una sesión de otra cuenta de Skool está activa y aun así no ve nada del grupo: en ese caso dice `FAIL` y pide entrar con la cuenta dueña (`skool login --force`).
+
+Qué confirmó el pase real del 2026-12-12 y qué falta por comprobar con actividad real está en `docs/INBOX.md`.
 
 Publicar tampoco se ha probado de verdad. El primer comentario que Mario apruebe es la prueba: después de enviarlo, lee la conversación con `thread` y comprueba que está, una sola vez y en el sitio correcto. Si no está o `reply` dio error, avisa a Mario y no publiques más hasta que se revise.

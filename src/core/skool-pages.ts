@@ -54,6 +54,11 @@ export type ParsedMembersPage =
       /** Total declared by the page, when a known field carries it */
       declaredTotal: number | null;
       declaredTotalField: string | null;
+      /**
+       * Admins the page says the group has (`totalAdmins`), or null. On the
+       * real site the total above leaves them out.
+       */
+      declaredAdmins: number | null;
       groupName: string | null;
     }
   | {
@@ -130,6 +135,9 @@ export function parseMembersPage(nextData: unknown): ParsedMembersPage {
     }
   }
 
+  const admins = pageProps.totalAdmins;
+  const declaredAdmins = typeof admins === "number" && Number.isInteger(admins) && admins >= 0 ? admins : null;
+
   const group = asRecord(pageProps.currentGroup);
   const groupMeta = asRecord(group.metadata);
   const groupName = str(groupMeta.displayName) || str(groupMeta.display_name) || null;
@@ -140,6 +148,7 @@ export function parseMembersPage(nextData: unknown): ParsedMembersPage {
     route,
     declaredTotal,
     declaredTotalField,
+    declaredAdmins,
     groupName,
   };
 }

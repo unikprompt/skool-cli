@@ -70,12 +70,12 @@ const PROBLEM_TEXT: Record<ReadProblemKind, { es: [string, string]; en: [string,
   },
   no_access: {
     es: [
-      "esta cuenta no puede ver la lista (no es admin o el grupo no coincide)",
-      "Revisa la cuenta con la que hiciste login y el nombre del grupo.",
+      "la sesión está activa, pero es de una cuenta que no puede ver este grupo",
+      "Entra con la cuenta dueña del grupo: skool login --force. Comprueba antes con: skool whoami",
     ],
     en: [
-      "this account cannot see the list (not an admin, or wrong group)",
-      "Check which account is logged in and the group slug.",
+      "the session is active, but it is of an account that cannot see this group",
+      "Sign in with the account that owns the group: skool login --force. Check first with: skool whoami",
     ],
   },
   blocked: {

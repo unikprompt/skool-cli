@@ -56,8 +56,11 @@ export interface InboxItem {
 export interface TrackedPost {
   slug: string;
   title: string;
+  /** Comments it had at the last good look (null: the feed did not say, which Skool does for zero) */
   commentCount: number | null;
   lastCommentAt: string | null;
+  /** Skool's "last changed" time of the post at the last look */
+  updatedAt?: string | null;
   /** Its comments must be read (again): set when a change is noticed, cleared after a good read */
   dirty: boolean;
   dirtySince?: string;
@@ -102,6 +105,12 @@ export interface InboxState {
   /** Marked as handled: id -> when */
   done: Record<string, string>;
   health: Record<InboxSource, SourceHealth>;
+  /**
+   * When the feed first showed a comment count or a last-comment time on
+   * some post. Until then it is not proven that this program knows where
+   * Skool puts them, so the inbox also looks at posts in other ways.
+   */
+  feedCommentFieldsSeenAt?: string | null;
   lastRunAt: string | null;
   lastOkAt: string | null;
 }

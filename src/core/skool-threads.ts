@@ -33,6 +33,8 @@ export interface ThreadPost {
   commentCount: number | null;
   /** When the last comment was made (null if the page does not say) */
   lastCommentAt: string | null;
+  /** When Skool last changed the post record (null if the page does not say) */
+  updatedAt: string | null;
   pinned: boolean;
   url: string;
 }
@@ -197,6 +199,23 @@ function authorOf(post: Rec, user: Rec): Person {
   return parsePerson(user, str(pick(post, "userId", "user_id")));
 }
 
+/**
+ * Where the number of comments and the time of the last one may be, in a
+ * post's metadata. Seen on the real site: a post WITHOUT comments carries
+ * neither in the feed (that is zero comments, not a changed page). Which
+ * of these names Skool uses when there are comments is still to be
+ * confirmed; `inbox-doctor` prints the one it finds.
+ */
+export const COMMENT_COUNT_KEYS = ["comments", "numComments", "num_comments", "commentCount", "comment_count"];
+export const LAST_COMMENT_KEYS = ["lastComment", "last_comment", "lastCommentAt", "last_comment_at"];
+
+/** Which metadata fields of a post node carry the comment count and the last-comment time (names only) */
+export function commentFieldNames(node: unknown): { count: string | null; last: string | null } {
+  const meta = rec(nodeParts(node).post.metadata);
+  const present = (keys: string[]) => keys.find((k) => pick(meta, k) !== undefined) ?? null;
+  return { count: present(COMMENT_COUNT_KEYS), last: present(LAST_COMMENT_KEYS) };
+}
+
 export function parsePostNode(node: unknown, group: string): ThreadPost | null {
   const { post, user } = nodeParts(node);
   const id = str(post.id);
@@ -210,8 +229,9 @@ export function parsePostNode(node: unknown, group: string): ThreadPost | null {
     text: str(meta.content),
     author: authorOf(post, user),
     createdAt: toIso(pick(post, "createdAt", "created_at")),
-    commentCount: count(pick(meta, "comments", "numComments", "num_comments", "commentCount", "comment_count")),
-    lastCommentAt: toIso(pick(meta, "lastComment", "last_comment", "lastCommentAt", "last_comment_at")),
+    commentCount: count(pick(meta, ...COMMENT_COUNT_KEYS)),
+    lastCommentAt: toIso(pick(meta, ...LAST_COMMENT_KEYS)),
+    updatedAt: toIso(pick(post, "updatedAt", "updated_at")),
     pinned: truthy(pick(meta, "pinned", "isPinned", "is_pinned")),
     url: slug ? postUrl(group, slug) : "",
   };

@@ -47,7 +47,7 @@ method supported by your shell.
 ### Authentication
 
 ```bash
-skool whoami -g my-community                    # is the saved session still good?
+skool whoami -g my-community                    # is the session active, and can this account see the group?
 skool login --email you@email.com               # asks for the password, hidden
 skool login --email you@email.com --password yourpass
 skool login --email you@email.com --force       # sign in again even if the saved session still works
@@ -254,7 +254,7 @@ Useful options: `--lang es|en` (alert language), `--no-pending` (the account is 
 
 #### How it avoids false alarms
 
-- The **whole** member list is read, every page. A read only counts as complete if the end of the list was provably reached and the count matches what Skool reports.
+- The **whole** member list is read, every page. A read only counts as complete if the end of the list was provably reached and no fewer people were read than Skool reports. (Skool's own total leaves the admins out, so reading a few more than it says is normal.)
 - A **departure** is announced only when a member is missing from two complete reads in a row (`--confirm-passes`) that are at least 3 minutes apart. Partial or failed reads never count.
 - A pending request is forgotten only after two reads without it, so one empty answer from Skool does not make every request be announced again.
 - If half the group disappears in a single read, the read is treated as bad and you are told, instead of receiving dozens of fake departures.
@@ -304,6 +304,7 @@ Things to know:
 - If the daily summary stops arriving, the watcher is not running.
 - Logs: `~/.skool-cli/logs/watch-<group>.log` (one line per pass, rotated at 2 MB) and `watch-<group>.launchd.log` (crashes).
 - When the session expires you get a Telegram alert; check with `skool whoami`, run `skool login` again if it says FAIL, and the watcher recovers on its own.
+- `skool whoami -g GROUP` answers two questions: is the session active, and can its account see the group. A session of another Skool account is active and still sees nothing of the group (`no_access`): sign in with the account that owns the group, `skool login --force`.
 - The plist stores absolute paths to `node` and `skool-cli` (a stable path such as `/opt/homebrew/bin/node` is preferred over a versioned one). If either stops existing after an upgrade, launchd cannot start the watcher and **nothing can alert you**: `skool watch-service status` and `skool watch-doctor` check both paths, and the daily summary going quiet is the sign. Run `install` again after reinstalling Node or skool-cli.
 - Chromium (`npx playwright install chromium`) must be installed for the same user. Only when Skool's firewall challenges a request, the watcher opens Skool's home page in a headless browser for a few seconds (the page's own scripts run, as in any visit) to obtain a fresh firewall token. It does not click or submit anything.
 

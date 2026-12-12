@@ -9,7 +9,6 @@
 
 import type { ApiFail, ApiGetter, ApiResult } from "./api-fetch.js";
 import { SKOOL_BASE_URL } from "./config.js";
-import type { SessionChecker } from "./group-reader.js";
 import type { PageFetch, PageFetchFail, PageFetcher } from "./page-fetch.js";
 import type { Pacer } from "./pacer.js";
 import {
@@ -23,6 +22,7 @@ import {
   type ThreadComment,
   type ThreadPost,
 } from "./skool-threads.js";
+import { explainWrongPage, type SessionChecker } from "./wrong-page.js";
 
 export type CommunityProblemKind =
   | "no_session"
@@ -89,27 +89,6 @@ export function pageProblem(fail: PageFetchFail | BudgetFail): CommunityProblem 
 export function apiProblem(fail: ApiFail | BudgetFail): CommunityProblem {
   if (fail.kind === "bad_response") return { kind: "structure_changed", detail: fail.detail };
   return { kind: fail.kind, detail: fail.detail };
-}
-
-/** A page loaded but is not what was asked for: find out why. */
-async function explainWrongPage(
-  what: string,
-  looksLike: "login" | "about" | "other",
-  route: string,
-  checkSession?: SessionChecker
-): Promise<CommunityProblem> {
-  const session = checkSession ? await checkSession() : "unknown";
-  if (session === "expired") return { kind: "session_expired", detail: "Skool no longer accepts the saved session" };
-  if (looksLike === "login") return { kind: "session_expired", detail: "Skool showed the login page" };
-  if (looksLike === "about") {
-    return session === "valid"
-      ? { kind: "no_access", detail: `Skool showed the group's public page instead of ${what}: this account cannot see it` }
-      : { kind: "session_expired", detail: `Skool showed the group's public page instead of ${what}: the session is probably not valid` };
-  }
-  return {
-    kind: "structure_changed",
-    detail: `The page has no ${what} (route ${route || "unknown"}); Skool may have changed it, or it does not exist`,
-  };
 }
 
 // ------------------------------------------------------------------

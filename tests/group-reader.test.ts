@@ -113,6 +113,53 @@ describe("readMembers", () => {
     expect(read.problem).toEqual({ kind: "count_mismatch", detail: "Read 10 but Skool reports 15" });
   });
 
+  describe("a total that leaves the admins out (seen on the live site)", () => {
+    beforeEach(() => {
+      skool.totalField = "totalMembers";
+    });
+
+    it("a group with only its owner says 0 members and 1 admin: 1 person read is a complete read", async () => {
+      skool.addMembers(1, 1, { role: "group-admin" });
+      skool.adminsApart = 1;
+      const read = await readMembers(skool.fetchPage, GROUP, fast);
+      expect(read).toMatchObject({ ok: true, complete: true, problem: null, declaredTotal: 0, declaredAdmins: 1 });
+      expect(read.items).toHaveLength(1);
+      expect(read.pagesRead).toBe(2); // the person, and the empty page that proves the end
+    });
+
+    it("with real members, reading more people than the total (the admins) is neither short nor a veto", async () => {
+      skool.addMembers(44);
+      skool.adminsApart = 2;
+      const read = await readMembers(skool.fetchPage, GROUP, fast);
+      expect(read).toMatchObject({ complete: true, problem: null, declaredTotal: 42, declaredAdmins: 2 });
+      expect(read.items).toHaveLength(44);
+    });
+
+    it("fewer people than the total is still a short read", async () => {
+      skool.addMembers(44);
+      skool.adminsApart = 2;
+      skool.emptyPage = { page: 2, times: 5 };
+      const read = await readMembers(skool.fetchPage, GROUP, fast);
+      expect(read.complete).toBe(false);
+      expect(read.problem).toMatchObject({ kind: "count_mismatch", detail: "Read 30 but Skool reports 42" });
+    });
+
+    it.each(["repeat", "404"] as const)(
+      "a %s page ends the list when the count read equals the total plus the admins",
+      async (pastEnd) => {
+        skool.addMembers(44);
+        skool.adminsApart = 2;
+        skool.pastEnd = pastEnd;
+        expect((await readMembers(skool.fetchPage, GROUP, fast)).complete).toBe(true);
+        // ...but not when the numbers do not add up
+        skool.totalValue = 40;
+        const read = await readMembers(skool.fetchPage, GROUP, fast);
+        expect(read.complete).toBe(false);
+        expect(read.problem?.kind).toBe("pagination");
+      }
+    );
+  });
+
   it("keeps what it read but is NOT complete when a later page fails", async () => {
     skool.addMembers(70);
     skool.failOnPage = 2;
@@ -143,6 +190,9 @@ describe("readMembers", () => {
     skool.sessionValid = "valid";
     const read = await readMembers(skool.fetchPage, GROUP, { ...fast, checkSession: skool.checkSession });
     expect(read.problem?.kind).toBe("no_access");
+    // It is the wrong account, not an expired session: say what to do about it
+    expect(read.problem?.detail).toContain("the session is active");
+    expect(read.problem?.detail).toContain("Sign in with the account that owns the group (skool login --force)");
   });
 
   it("reports a redesigned page as a structure change, not as zero members", async () => {

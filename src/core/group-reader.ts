@@ -15,6 +15,9 @@ import {
   type WatchedMember,
   type WatchedPending,
 } from "./skool-pages.js";
+import { explainWrongPage, type SessionChecker } from "./wrong-page.js";
+
+export type { SessionChecker };
 
 export type ReadProblemKind =
   /** Never logged in on this machine */
@@ -51,6 +54,12 @@ export interface ListRead<T> {
   items: T[];
   pagesRead: number;
   declaredTotal: number | null;
+  /**
+   * Admins Skool says the group has, when the page carries it. Seen on the
+   * real site: the page total leaves the admins out, so a complete read can
+   * hold up to this many people more than `declaredTotal`.
+   */
+  declaredAdmins?: number | null;
   problem: ReadProblem | null;
   groupName: string | null;
   /** Why the page walk stopped (diagnostics) */
@@ -61,8 +70,6 @@ export interface PendingRead extends ListRead<WatchedPending> {
   /** Which URL variant returned the pending list */
   variant: string | null;
 }
-
-export type SessionChecker = () => Promise<"valid" | "expired" | "unknown">;
 
 export interface ReadOptions {
   tier?: TierConfig | null;
@@ -106,48 +113,15 @@ function failToProblem(fail: PageFetchFail): ReadProblem {
   return { kind, detail: fail.detail };
 }
 
-/** A page loaded but is not the members list: find out why. */
-async function explainNotMembers(
-  looksLike: "login" | "about" | "other",
-  route: string,
-  checkSession?: SessionChecker
-): Promise<ReadProblem> {
-  const session = checkSession ? await checkSession() : "unknown";
-  if (session === "expired") {
-    return { kind: "session_expired", detail: "Skool no longer accepts the saved session" };
-  }
-  if (session === "valid") {
-    if (looksLike === "other") {
-      return {
-        kind: "structure_changed",
-        detail: `The members page has no member list (route ${route || "unknown"}); Skool may have changed it`,
-      };
-    }
-    return {
-      kind: "no_access",
-      detail: `Skool showed the ${looksLike} page instead of the member list: this account cannot see it`,
-    };
-  }
-  // Session state unknown: go by what the page looks like
-  if (looksLike === "login" || looksLike === "about") {
-    return {
-      kind: "session_expired",
-      detail: `Skool showed the ${looksLike} page instead of the member list: the session probably expired`,
-    };
-  }
-  return {
-    kind: "structure_changed",
-    detail: `The members page has no member list (route ${route || "unknown"})`,
-  };
-}
-
-interface WalkResult {
+export interface WalkResult {
   users: Record<string, unknown>[];
   ids: Set<string>;
   pagesRead: number;
   declaredTotal: number | null;
   /** Name of the page field the total came from */
   declaredTotalField: string | null;
+  /** Admins the page says the group has (they may not be part of the total) */
+  declaredAdmins: number | null;
   groupName: string | null;
   /** Why the walk stopped */
   ended: "empty_page" | "repeat" | "not_found" | "max_pages" | "ignored" | "error";
@@ -176,6 +150,7 @@ async function walkTab(
     pagesRead: 0,
     declaredTotal: null,
     declaredTotalField: null,
+    declaredAdmins: null,
     groupName: null,
     ended: "error",
     problem: null,
@@ -197,7 +172,7 @@ async function walkTab(
 
     const parsed = parseMembersPage(fetched.data);
     if (parsed.kind === "not_members") {
-      result.problem = await explainNotMembers(parsed.looksLike, parsed.route, opts.checkSession);
+      result.problem = await explainWrongPage("the member list", parsed.looksLike, parsed.route, opts.checkSession);
       return result;
     }
 
@@ -205,6 +180,7 @@ async function walkTab(
     if (page === 1) {
       result.declaredTotal = parsed.declaredTotal;
       result.declaredTotalField = parsed.declaredTotalField;
+      result.declaredAdmins = parsed.declaredAdmins;
       result.groupName = parsed.groupName;
     }
 
@@ -262,8 +238,19 @@ async function walkTab(
   return result;
 }
 
-/** Decide whether a finished walk covered the whole list. */
-function judgeCompleteness(walk: WalkResult): { complete: boolean; problem: ReadProblem | null } {
+/**
+ * Decide whether a finished walk covered the whole list.
+ *
+ * About the total Skool declares: on the real site it does NOT count the
+ * admins (a group with only its owner says 0 while the list has 1 person).
+ * So the total is a lower bound, never an exact count:
+ *   - fewer people read than the total: the read is short (veto);
+ *   - more people read than the total: normal, those are the admins.
+ * The proof that the list ended is the empty page after the last one.
+ */
+export function judgeCompleteness(
+  walk: Pick<WalkResult, "problem" | "ids" | "declaredTotal" | "declaredTotalField" | "declaredAdmins" | "ended">
+): { complete: boolean; problem: ReadProblem | null } {
   if (walk.problem) return { complete: false, problem: walk.problem };
   const count = walk.ids.size;
 
@@ -280,12 +267,14 @@ function judgeCompleteness(walk: WalkResult): { complete: boolean; problem: Read
   if (
     (walk.ended === "repeat" || walk.ended === "not_found") &&
     walk.declaredTotal !== null &&
-    count === walk.declaredTotal &&
-    VOUCHING_TOTAL_FIELDS.has(walk.declaredTotalField ?? "")
+    VOUCHING_TOTAL_FIELDS.has(walk.declaredTotalField ?? "") &&
+    (count === walk.declaredTotal ||
+      (walk.declaredAdmins !== null && count === walk.declaredTotal + walk.declaredAdmins))
   ) {
     // The end marker was ambiguous, but a member-specific total equal to
-    // the exact count read vouches for it. A generic "total" does not: it
-    // could be a page size.
+    // the exact count read (with or without the admins, which Skool leaves
+    // out of it) vouches for it. A generic "total" does not: it could be a
+    // page size.
     return { complete: true, problem: null };
   }
   if (walk.ended === "max_pages") {
@@ -325,6 +314,7 @@ export async function readMembers(
     items,
     pagesRead: walk.pagesRead,
     declaredTotal: walk.declaredTotal,
+    declaredAdmins: walk.declaredAdmins,
     problem,
     groupName: walk.groupName,
     ended: walk.ended,
@@ -375,7 +365,7 @@ export async function readPending(
     // The total on this tab may count members, not requests: do not use it.
     // A repeated page also ends the list: request lists are short, and the
     // worst case of missing a later page is a late alert, never a false one.
-    const judged = judgeCompleteness({ ...walk, declaredTotal: null, declaredTotalField: null });
+    const judged = judgeCompleteness({ ...walk, declaredTotal: null, declaredTotalField: null, declaredAdmins: null });
     const complete = judged.complete || walk.ended === "repeat" || walk.ended === "not_found";
     tried.push({ variant: variant.id, outcome: `accepted:${items.length}` });
     return {

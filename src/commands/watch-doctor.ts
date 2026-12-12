@@ -37,6 +37,12 @@ function printFields(title: string, fields: ProbeField[], total: number): void {
   }
 }
 
+/** Skool's declared totals, in words. The member total does not count the admins. */
+function describeTotal(total: number | null, admins: number | null): string {
+  if (total === null) return admins === null ? "none on the page" : `no member total; ${admins} admin(s)`;
+  return admins === null ? `${total}` : `${total} member(s) besides ${admins} admin(s)`;
+}
+
 /** Describe page-level keys: names and types, plus the value of plain numbers and booleans. */
 function describeKeys(obj: unknown): string[] {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
@@ -104,6 +110,7 @@ export const watchDoctorCommand = new Command("watch-doctor")
         count: members.items.length,
         pagesRead: members.pagesRead,
         declaredTotal: members.declaredTotal,
+        declaredAdmins: members.declaredAdmins ?? null,
         stopReason: members.ended ?? null,
         problem: members.problem,
         roles: countBy(members.items, (m) => m.role),
@@ -115,7 +122,12 @@ export const watchDoctorCommand = new Command("watch-doctor")
       out("\nMembers");
       if (members.ok) {
         out(`  read: ok, ${members.complete ? "complete" : "NOT provably complete"}`);
-        out(`  count: ${members.items.length} in ${members.pagesRead} page(s); Skool reports ${members.declaredTotal ?? "no total"}; stop reason: ${members.ended}`);
+        out(`  count: ${members.items.length} in ${members.pagesRead} page(s); stop reason: ${members.ended}`);
+        out(`  Skool's own total: ${describeTotal(members.declaredTotal, members.declaredAdmins ?? null)}`);
+        if (members.declaredTotal !== null && members.items.length > members.declaredTotal) {
+          out("        (Skool's total leaves the admins out, so reading more people than it says is normal.");
+          out("         The end of the list is proven by the empty page after the last one, not by this number.)");
+        }
         out(`  roles: ${fmtCounts(countBy(members.items, (m) => m.role))}`);
         out(`  with join date: ${members.items.filter((m) => m.joinedAt).length}/${members.items.length}`);
         if (tier) {

@@ -273,6 +273,8 @@ Rules:
 - Never publish without the owner's approval of that exact text. Show them the dry run. If the owner sends back an edited text, that text is the approved one: preview it again unchanged and publish it with the new fingerprint.
 - On `unknown_outcome` do not resend: read the conversation with `thread` first.
 - `session_expired` / `no_session`: the owner checks with `skool whoami -g GROUP` and, if it says FAIL, runs `skool login` themselves. Do not ask for the password.
+- `no_access`: the session is active but belongs to an account that cannot see the group. The owner signs in with the account that owns the group: `skool login --force`. Do not retry until then.
+- An empty community is not an error: no comments and no private conversations give `status: "ok"` with no items. `inbox-doctor` marks what it had no data to check as `N/A`, which is not a failure.
 - When reporting on a real group to anyone but the owner, give counts, not names or texts.
 - MCP: start the server with `--read-only` (writing tools do not exist). `--read-only --allow-reply` adds only `skool_reply`.
 - Full guide (Spanish): `docs/GUIA-BANDEJA.md`.

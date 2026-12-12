@@ -5,9 +5,12 @@
  *
  * Every person, post and message here is invented. The shapes follow what
  * skool-cli's parsers expect, which was written from public descriptions
- * of Skool and NOT checked against the live site (see docs/INBOX.md,
- * "Not verified"): passing these tests proves the logic, not that Skool
- * really answers like this.
+ * of Skool; only part of it has been checked against the live site (see
+ * docs/INBOX.md, "Not verified"). `asSeenLive()` switches on the shapes
+ * that WERE seen on the live site on 2026-12-12, on an empty community:
+ * the author inside the post, a "last changed" time, no comment fields in
+ * the feed for a post without comments, and no list of conversations for
+ * an account without any.
  */
 
 import { classifyApiResponse, type ApiResult } from "../../src/core/api-fetch.js";
@@ -84,6 +87,8 @@ export interface FakePost {
   at: string;
   pinned: boolean;
   comments: FakeComment[];
+  /** Set by `touch()`: something other than a comment changed the post (an edit, a like) */
+  touchedAt?: string;
 }
 
 export interface FakeChannel {
@@ -92,7 +97,8 @@ export interface FakeChannel {
   messages: Array<{ id: string; from: FakePerson; text: string; at: string }>;
 }
 
-type SiteMode = "ok" | "logged_out" | "firewall" | "offline" | "redesigned" | "http_500";
+/** "not_a_member": the session is of an account outside the group, which gets the group's public page */
+type SiteMode = "ok" | "logged_out" | "not_a_member" | "firewall" | "offline" | "redesigned" | "http_500";
 type ApiMode = "ok" | "expired" | "firewall" | "rate_limited" | "offline" | "garbage" | "http_500";
 
 export class FakeCommunity {
@@ -124,6 +130,33 @@ export class FakeCommunity {
   apiBatch = 25;
   /** The API sends each comment with its author's name, not only the id */
   apiUsers = true;
+
+  /** The author comes inside the post (`post.user`), as on the live site, not next to it */
+  userInsidePost = false;
+  /** The feed leaves the comment fields out of a post without comments, as on the live site */
+  feedOmitsZeroComments = false;
+  /** Posts carry `updatedAt`; a comment (or `touch`) moves it */
+  postsCarryUpdatedAt = false;
+  /** The feed shows the comment fields under names this program does not know */
+  feedRenamesCommentFields = false;
+  /** What the API answers when the account has no private conversations */
+  noChannelsAnswer: Record<string, unknown> = { channels: [] };
+  /** The members page says the account is an admin (null: the page does not say) */
+  isAdmin: boolean | null = null;
+
+  /** Answer like the live site did on 2026-12-12 (see the top of this file) */
+  asSeenLive(): this {
+    this.userInsidePost = true;
+    this.feedOmitsZeroComments = true;
+    this.postsCarryUpdatedAt = true;
+    this.noChannelsAnswer = {};
+    return this;
+  }
+
+  /** Something other than a comment changes a post (an edit, a like) */
+  touch(post: FakePost, at: string): void {
+    post.touchedAt = at;
+  }
 
   /** What happens when a comment is published */
   writeMode: "ok" | "offline" | "refused" | "garbage" | "expired" | "firewall" = "ok";
@@ -236,12 +269,29 @@ export class FakeCommunity {
     return { id: p.id, name: p.handle, firstName: p.firstName, lastName: p.lastName };
   }
 
-  private pagePost(post: FakePost): Record<string, unknown> {
+  private pagePost(post: FakePost, where: "feed" | "page" = "page"): Record<string, unknown> {
     const metadata: Record<string, unknown> = { title: post.title, content: post.text, pinned: post.pinned ? 1 : 0 };
-    if (this.countField) metadata[this.countField] = this.count(post);
+    const count = this.count(post);
     const last = this.lastComment(post);
-    if (this.lastCommentField && last) metadata[this.lastCommentField] = last;
-    return { id: post.id, name: post.slug, userId: post.author.id, createdAt: post.at, metadata };
+    const inFeed = where === "feed";
+    const silent = inFeed && this.feedOmitsZeroComments && count === 0;
+    const rename = inFeed && this.feedRenamesCommentFields;
+    if (this.countField && !silent) metadata[rename ? "numReplies" : this.countField] = count;
+    if (this.lastCommentField && last && !silent) metadata[rename ? "latestReply" : this.lastCommentField] = last;
+    const out: Record<string, unknown> = { id: post.id, name: post.slug, userId: post.author.id, createdAt: post.at, metadata };
+    if (this.postsCarryUpdatedAt) {
+      out.updatedAt = [post.at, last ?? "", post.touchedAt ?? ""].sort().pop();
+      out.noComment = false;
+    }
+    if (this.userInsidePost) out.user = this.pageUser(post.author);
+    return out;
+  }
+
+  /** A post as a node of the page's tree: the author next to the post, or inside it */
+  private postNode(post: FakePost, where: "feed" | "page"): Record<string, unknown> {
+    const node: Record<string, unknown> = { post: this.pagePost(post, where) };
+    if (!this.userInsidePost) node.user = this.pageUser(post.author);
+    return node;
   }
 
   private pageComment(post: FakePost, c: FakeComment, parentId: string): Record<string, unknown> {
@@ -265,7 +315,7 @@ export class FakeCommunity {
     if (this.mode === "http_500") return { status: 500, html: "Internal Server Error", finalUrl: url };
     const currentGroup: Record<string, unknown> = { name: group, metadata: { displayName: this.groupName } };
     if (this.groupId) currentGroup.id = this.groupId;
-    if (this.mode === "logged_out") {
+    if (this.mode === "logged_out" || this.mode === "not_a_member") {
       return {
         status: 200,
         finalUrl: `${u.origin}/${group}/about`,
@@ -293,7 +343,8 @@ export class FakeCommunity {
           props: {
             pageProps: {
               currentGroup,
-              postTrees: list.map((p) => ({ post: this.pagePost(p), user: this.pageUser(p.author) })),
+              ...(this.isAdmin === null ? {} : { isAdmin: this.isAdmin }),
+              postTrees: list.map((p) => this.postNode(p, "feed")),
             },
           },
         }),
@@ -313,8 +364,7 @@ export class FakeCommunity {
           pageProps: {
             currentGroup,
             postTree: {
-              post: this.pagePost(post),
-              user: this.pageUser(post.author),
+              ...this.postNode(post, "page"),
               children: newest.map((c) => this.pageComment(post, c, post.id)),
             },
           },
@@ -399,7 +449,7 @@ export class FakeCommunity {
           metadata: { num_unread: 0 },
         }))
         .sort((a, b) => b.last_message_at - a.last_message_at);
-      return ok({ channels });
+      return ok(channels.length === 0 ? this.noChannelsAnswer : { channels });
     }
     let m = u.pathname.match(/^\/channels\/([a-f0-9]+)\/messages$/);
     if (m) {

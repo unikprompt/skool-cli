@@ -228,8 +228,8 @@ describe("skool login with a saved session", () => {
     const client = new SkoolClient();
     const failed = await client.login("persona@ejemplo.test", "clave-equivocada");
     expect(failed).toMatchObject({ success: false, code: "rejected" });
-    // The next thing that opens the browser (here: the session check) carries the saved session again
-    await client.checkSession("grupo-de-prueba").catch(() => undefined);
+    // The next thing that opens the browser (here: listing courses) carries the saved session again
+    await client.listCourses("grupo-de-prueba").catch(() => undefined);
     expect(contexts).toEqual([{ withSavedSession: false }, { withSavedSession: true }]);
 
     const worked = await client.login("persona@ejemplo.test", GOOD_PASSWORD);

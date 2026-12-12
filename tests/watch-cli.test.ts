@@ -181,6 +181,60 @@ describe("skool watch --once (command level)", () => {
     expect(stdout.join("\n")).not.toContain(FAKE_BOT_TOKEN);
   });
 
+  it("the session of another account: no_access, and the alert says to sign in with the owner's account", async () => {
+    await watchOnce();
+    // Skool accepts the session, but shows this account the group's public page
+    skool.mode = "logged_out";
+    selfStatus = 200;
+    const run = await watchOnce();
+    expect(run.code).toBe(2);
+    expect(run.doc.read).toMatchObject({ healthy: false, problem: { kind: "no_access" } });
+    expect(run.doc.read.problem.detail).toContain("Sign in with the account that owns the group (skool login --force)");
+    const alert = telegramTexts.join("\n");
+    expect(alert).toContain("la sesión está activa, pero es de una cuenta que no puede ver este grupo");
+    expect(alert).toContain("Entra con la cuenta dueña del grupo: skool login --force");
+    expect(alert).not.toContain("venció");
+  });
+
+  /** `skool watch-doctor`, with what it printed for a person or as JSON */
+  async function doctor(args: string[]) {
+    stdout = [];
+    const lines: string[] = [];
+    vi.mocked(console.log).mockImplementation((...a: unknown[]) => void lines.push(a.join(" ")));
+    const { watchDoctorCommand } = await import("../src/commands/watch-doctor.js");
+    watchDoctorCommand.exitOverride();
+    let code = -1;
+    try {
+      await watchDoctorCommand.parseAsync(["-g", GROUP, ...args], { from: "user" });
+    } catch (error) {
+      if (!(error instanceof Exit)) throw error;
+      code = error.code;
+    }
+    return { code, text: lines.join("\n"), json: stdout.join("") };
+  }
+
+  it("watch-doctor: a total that leaves the admins out is explained, not reported as a mismatch", async () => {
+    // As on the live site: the owner alone, the page says 0 members and 1 admin
+    skool.members = [makeUser(1, { role: "group-admin" })];
+    skool.totalField = "totalMembers";
+    skool.adminsApart = 1;
+    skool.pendingParam = "t";
+
+    const human = await doctor([]);
+    expect(human.text).toContain("read: ok, complete");
+    expect(human.text).toContain("count: 1 in 2 page(s); stop reason: empty_page");
+    expect(human.text).toContain("Skool's own total: 0 member(s) besides 1 admin(s)");
+    expect(human.text).toContain("leaves the admins out, so reading more people than it says is normal");
+    expect(human.text).not.toContain("Skool reports 0");
+    expect(human.text).not.toContain("count_mismatch");
+    expect(human.text).toContain("URL variants tried: tab -> ignored; t -> accepted:0");
+
+    vi.resetModules();
+    const json = JSON.parse((await doctor(["--json"])).json) as Record<string, any>;
+    expect(json.members).toMatchObject({ ok: true, complete: true, count: 1, declaredTotal: 0, declaredAdmins: 1, problem: null });
+    expect(json.problems.filter((p: string) => p.startsWith("members"))).toEqual([]);
+  });
+
   it("rejects bad options before touching Skool, and says so on Telegram when unattended", async () => {
     const { runWatchCommand } = await import("../src/commands/watch.js");
     const bads = [{ interval: "pronto" }, { confirmPasses: "1" }, { dailySummary: "25" }, { failThreshold: "0" }, { lang: "fr" }];

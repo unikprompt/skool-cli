@@ -25,7 +25,7 @@ export interface Harness {
   advance(minutes: number): void;
   now(): number;
   /** Run one command; returns its exit code, what it printed, and the JSON it printed (if any) */
-  cli(command: "inbox" | "inbox-done" | "inbox-doctor" | "thread" | "reply", args: string[]): Promise<{ code: number; out: string; err: string; doc: any }>;
+  cli(command: "inbox" | "inbox-done" | "inbox-doctor" | "thread" | "reply" | "whoami", args: string[]): Promise<{ code: number; out: string; err: string; doc: any }>;
   teardown(): void;
 }
 
@@ -88,6 +88,7 @@ export function startHarness(startAt = "2026-12-14T15:00:00.000Z"): Harness {
         "inbox-doctor": async () => (await import("../../src/commands/inbox-doctor.js")).inboxDoctorCommand,
         thread: async () => (await import("../../src/commands/thread.js")).threadCommand,
         reply: async () => (await import("../../src/commands/reply.js")).replyCommand,
+        whoami: async () => (await import("../../src/commands/whoami.js")).whoamiCommand,
       };
       // A fresh command each time: commander keeps option values between parses
       vi.resetModules();

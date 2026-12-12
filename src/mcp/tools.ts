@@ -102,7 +102,7 @@ export function buildServer(options: ServerOptions = {}): BuiltServer {
 
   tool(
     "skool_check_session",
-    "Check if the current Skool session is active",
+    "Check that the Skool session is active and that its account can see the group (a session of another account is active but sees nothing)",
     {
       group: z.string().describe("Skool group slug (e.g. 'operadores-aumentados')"),
     },
