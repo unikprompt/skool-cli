@@ -1,23 +1,14 @@
 import { Command } from "commander";
-import { startWatchingPending } from "../core/pending-watcher.js";
-import { parseInterval } from "../core/member-watcher.js";
+import { addWatchOptions, runWatchCommand, type WatchCliOptions } from "./watch.js";
 
-export const watchPendingCommand = new Command("watch-pending")
-  .description("Watch for pending membership requests and notify via Telegram")
-  .option("-g, --group <slug>", "Skool group slug", process.env.SKOOL_GROUP)
-  .option("--interval <time>", "Polling interval (e.g. 5m, 1h)", "5m")
-  .option("--json", "Output events as JSON")
-  .action(async (opts) => {
-    if (!opts.group) {
-      console.error("Group is required. Use -g <slug> or set SKOOL_GROUP env var.");
-      process.exit(1);
-    }
-
-    const interval = parseInterval(opts.interval);
-
-    await startWatchingPending({
-      group: opts.group,
-      interval,
-      json: opts.json,
-    });
-  });
+/**
+ * Kept for compatibility. Same engine as `skool watch`, announcing only
+ * pending requests (members are still tracked so the state stays whole).
+ */
+export const watchPendingCommand = addWatchOptions(
+  new Command("watch-pending").description(
+    "Watch for pending membership requests only (requires admin auth). See `watch` for everything."
+  )
+).action(async (opts: WatchCliOptions) => {
+  await runWatchCommand(opts, { watchPending: true, notifyMembers: false });
+});

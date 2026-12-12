@@ -1,6 +1,6 @@
 # skool-cli
 
-CLI, MCP Server, and programmatic API for [Skool.com](https://www.skool.com) automation. 37 commands covering courses, lessons, events, posts, members, analytics, group settings, user profile, notifications, chat, new member monitoring, and pending membership request alerts via Telegram.
+CLI, MCP Server, and programmatic API for [Skool.com](https://www.skool.com) automation. 42 commands covering courses, lessons, events, posts, members, analytics, group settings, user profile, notifications, chat, and a group watcher that alerts via Telegram when someone requests to join, joins, or leaves.
 
 **Skool has no public API.** This tool uses browser automation (Playwright) for auth and Skool's internal API for all content operations.
 
@@ -12,11 +12,12 @@ npx playwright install chromium
 skool login --email you@email.com --password yourpass
 ```
 
-## Commands (37)
+## Commands (42)
 
 ### Authentication
 
 ```bash
+skool login --email you@email.com               # asks for the password, hidden
 skool login --email you@email.com --password yourpass
 skool whoami --group my-community
 ```
@@ -87,7 +88,8 @@ skool get-categories -g my-community
 ### Members & Leaderboard
 
 ```bash
-skool get-members -g my-community --search "name" --json
+skool get-members -g my-community --search "name" --json   # first page only
+skool get-members -g my-community --all --json             # every page; fails rather than return a partial list
 skool get-leaderboard -g my-community --period 30d --json
 ```
 
@@ -148,36 +150,157 @@ skool get-chat-messages --channel CHANNEL_ID --json
 skool send-chat-message --channel CHANNEL_ID -m "Hey!"
 ```
 
-### Watch Members (Telegram Alerts)
+### Watch a Group (Telegram Alerts)
+
+`skool watch` checks a group on a schedule and tells you on Telegram about three things:
+
+- **Pending requests**: someone asked to join (with their answers to your membership questions).
+- **Joins**: a new member is in.
+- **Departures**: a member is gone. Skool does not notify you of these.
+
+It also alerts you when it **cannot do its job**: the Skool session expired, the page changed, or reads keep failing. The watcher is **read-only**: it never approves, declines, invites, removes or messages anyone.
 
 ```bash
-# One-time setup: configure Telegram bot
-skool watch-members --setup-telegram
+# One-time setup
+skool login --email you@email.com          # password is asked for, hidden
+skool watch --setup-telegram               # bot token + chat id, stored in ~/.skool-cli/telegram.json
 
-# Monitor for new members (polls every 5 minutes)
-skool watch-members -g my-community --interval 5m
+# Check that everything can be read (prints counts only, no names)
+skool watch-doctor -g my-community
 
-# With JSON output for piping
-skool watch-members -g my-community --interval 5m --json
+# Run one pass (the first one takes the baseline and says "watcher started")
+skool watch -g my-community --once --lang es
 
-# With optional welcome DM (#NAME# replaced with member's first name)
-skool watch-members -g my-community --welcome "Hey #NAME#, welcome!"
-
-# Also monitor pending membership requests (requires admin/moderator auth)
-skool watch-members -g my-community --include-pending
+# Or keep it in the foreground, one pass every 5 minutes
+skool watch -g my-community --interval 5m --lang es
 ```
 
-### Watch Pending Requests (Telegram Alerts)
+Useful options: `--lang es|en` (alert language), `--no-pending` (the account is not an admin), `--daily-summary 9` (a summary after 9:00 local time every day, which doubles as proof the watcher is alive), `--confirm-passes 3` (be stricter before announcing a departure), `--fail-threshold 3`, `--rebaseline` (forget the saved snapshot and start over), `--json`.
+
+`watch-members` and `watch-pending` still exist and run the same engine (`watch --no-pending`, and "requests only").
+
+#### How it avoids false alarms
+
+- The **whole** member list is read, every page. A read only counts as complete if the end of the list was provably reached and the count matches what Skool reports.
+- A **departure** is announced only when a member is missing from two complete reads in a row (`--confirm-passes`). Partial or failed reads never count.
+- If half the group disappears in a single read, the read is treated as bad and you are told, instead of receiving dozens of fake departures.
+- An expired session shows Skool's public page, not an empty group: the watcher recognises it, alerts you, and keeps its member list untouched.
+- "No pending requests" is a valid starting point: the first request after an empty list is announced.
+
+#### No lost or repeated alerts
+
+State lives in `~/.skool-cli/watch/<group>.json` (owner-only permissions, written atomically with a `.bak`). Each alert is saved to an outbox in the same write as the snapshot that produced it and removed only when Telegram accepts it. If Telegram is down or the program is killed, the alert goes out on the next pass. Delivery is at-least-once: in the worst case (a crash in the instant after Telegram accepts a message) one alert may arrive twice, never zero times.
+
+#### Failure alerts
+
+| What happens | When you are told |
+|---|---|
+| Session expired, not logged in, or the account cannot see the list | First failed pass |
+| Firewall block, network down, Skool error, page redesigned, list cannot be read whole, pending tab missing | After 3 failed passes in a row (`--fail-threshold`) |
+| Still failing | Reminder every 6 hours |
+| Working again | Once |
+| Session expires within 3 days (when Skool's cookie says so) | Once |
+
+If Telegram itself is unreachable the alerts wait in the outbox, and the log has the details: `~/.skool-cli/logs/watch-<group>.log`.
+
+#### Run it unattended on macOS (LaunchAgent)
 
 ```bash
-# Monitor for new pending membership requests (requires admin/moderator auth)
-skool watch-pending -g my-community --interval 5m
+# See exactly what would be installed (changes nothing)
+skool watch-service print -g my-community --lang es --daily-summary 9
 
-# With JSON output
-skool watch-pending -g my-community --json
+# Install and start: one pass every 5 minutes, and at login
+skool watch-service install -g my-community --interval 5m --lang es --daily-summary 9
+
+skool watch-service status -g my-community
+skool watch-service uninstall -g my-community     # state and logs are kept
 ```
 
-Pending request notifications include the applicant's name, request time, and their answers to membership questions (if configured).
+`install` writes `~/Library/LaunchAgents/com.skool-cli.watch.<group>.plist` and loads it with `launchctl`. launchd runs `skool watch --once` on the interval, so there is no long-lived process to hang or leak. No credentials go into the plist: the agent reads the saved session and `telegram.json` from `~/.skool-cli/`.
+
+Things to know:
+
+- It runs only while the Mac is **on, awake and logged in**. Passes missed during sleep are not replayed; the next pass compares against the last saved snapshot, so joins and departures that happened meanwhile are still reported.
+- If the daily summary stops arriving, the watcher is not running.
+- Logs: `~/.skool-cli/logs/watch-<group>.log` (one line per pass, rotated at 2 MB) and `watch-<group>.launchd.log` (crashes).
+- When the session expires you get a Telegram alert; run `skool login` again and the watcher recovers on its own.
+- The plist stores absolute paths to `node` and `skool-cli`. After upgrading Node or reinstalling skool-cli, run `install` again.
+- Chromium (`npx playwright install chromium`) must be installed for the same user: it is opened briefly, headless, when Skool's firewall asks for a fresh token.
+
+On Linux, run `skool watch -g my-community --once` from cron or a systemd timer.
+
+#### Watcher JSON (stable, for other programs)
+
+```bash
+skool watch-status -g my-community --json    # last saved snapshot: instant, no network
+skool watch -g my-community --once --json    # run a pass now, then print the snapshot plus this pass's events
+```
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "group": "my-community",
+  "groupName": "My Community",
+  "generatedAt": "2026-12-14T15:00:02.000Z",
+  "read": {
+    "healthy": true,                              // last pass read the member list with no problem
+    "lastRunAt": "2026-12-14T15:00:01.000Z",
+    "lastOkAt": "2026-12-14T15:00:01.000Z",
+    "lastCompleteAt": "2026-12-14T15:00:01.000Z", // `members` is the full list as of this moment
+    "consecutiveFailures": 0,
+    "problem": null,                              // { kind, detail, at } while failing
+    "pendingHealthy": true,
+    "pendingLastOkAt": "2026-12-14T15:00:01.000Z"
+  },
+  "tiers": { "available": false },                // false: every "tier" below is null (see "Tiers")
+  "counts": { "members": 2, "pending": 1, "byTier": null, "departuresAwaitingConfirmation": 0 },
+  "members": [
+    {
+      "id": "0f3c...", "handle": "ana-example-1234", "name": "Ana Example",
+      "firstName": "Ana", "lastName": "Example", "role": "member",
+      "tier": null,                               // "standard" | "premium" | "vip" | ... or null if unknown
+      "joinedAt": "2026-12-14T14:02:11.000Z",     // null if Skool gave no date
+      "firstSeenAt": "2026-12-14T14:05:00.000Z", "lastSeenAt": "2026-12-14T15:00:01.000Z",
+      "status": "active"                          // or "missing_unconfirmed": absent, departure not confirmed yet
+    }
+  ],
+  "pending": [{ "id": "...", "handle": "...", "name": "...", "requestedAt": "...", "firstSeenAt": "..." }],
+  "departed": [{ "id": "...", "handle": "...", "name": "...", "tier": null, "joinedAt": "...", "leftDetectedAt": "..." }]
+}
+```
+
+`watch --once --json` adds `"status"` (`ok`, `degraded`, `failed`, `locked`, `state_error`) and `"events"`. Exit code is `2` when the member list could not be read. Fields are only ever added within a `schemaVersion`.
+
+A program deciding whether someone is still a member should check, in order: `read.lastCompleteAt` is recent enough for its purpose; the person is in `members` with `status: "active"`; and, for paid tiers, `tiers.available` is `true` before trusting `tier`. `departed` keeps the last 500 confirmed departures; `leftDetectedAt` is when the watcher confirmed it, not the exact moment the member left.
+
+#### Tiers (Standard / Premium / VIP)
+
+Skool has no public API and does not document where, or whether, the member list carries each member's tier. skool-cli does **not guess**: until you tell it which field holds the tier, `tier` is `null` and `tiers.available` is `false`.
+
+To find out what your group exposes (owner or admin session):
+
+```bash
+skool watch-doctor -g my-community --probe
+# Lists the field names and value shapes Skool sends per member (no values, no names),
+# and points at the ones that look like tier or billing data.
+
+skool watch-doctor -g my-community --values member.metadata.someField
+# Shows the distinct values of ONE field with counts. This prints real data: use it on non-personal fields.
+```
+
+If a field carries it, create `~/.skool-cli/watch/<group>.config.json`:
+
+```json
+{
+  "tier": {
+    "field": "member.metadata.someField",
+    "map": { "value-skool-uses-for-premium": "premium", "value-skool-uses-for-vip": "vip" },
+    "whenMissing": "standard"
+  }
+}
+```
+
+`map` translates Skool's raw values (a plan name, a price, a product id) into your tier names; `whenMissing` is the tier to assume when the field is absent. With this in place the watcher also announces **tier changes** (upgrades, downgrades, cancellations back to the free tier), and `get-members --all` includes the tier. If no field carries it, the tier cannot be read from the member list and the JSON keeps saying so.
 
 ## Content Format
 
@@ -254,6 +377,10 @@ await client.sendChatMessage(channels[0].id, 'Hello!');
 const { pending } = await client.getPendingMembers('my-community');
 // Returns: { id, name, firstName, lastName, bio, photoUrl, requestedAt, questions[] }
 
+// Any Skool page's data with the saved session, with the failure reason when it cannot be read
+const page = await client.fetchPageData('https://www.skool.com/my-community/-/members');
+// { ok: true, data, finalUrl } | { ok: false, kind: 'no_session' | 'blocked' | 'network' | 'http_error' | 'no_next_data', detail }
+
 await client.close();
 ```
 
@@ -267,8 +394,9 @@ await client.close();
 | `SKOOL_CLI_HEADLESS` | `false` for visible browser |
 | `SKOOL_CLI_DATA_DIR` | Data directory (default: `~/.skool-cli/`) |
 | `SKOOL_CLI_TIMEOUT` | Timeout in ms (default: 30000) |
-| `SKOOL_TELEGRAM_BOT_TOKEN` | Telegram bot token (alternative to --setup-telegram) |
+| `SKOOL_TELEGRAM_BOT_TOKEN` | Telegram bot token (alternative to --setup-telegram; not visible to a LaunchAgent) |
 | `SKOOL_TELEGRAM_CHAT_ID` | Telegram chat ID (alternative to --setup-telegram) |
+| `SKOOL_WATCH_LANG` | Default language of watcher alerts: `es` or `en` (default `en`) |
 
 ## Use as Claude Code Skill
 

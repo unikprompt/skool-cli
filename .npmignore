@@ -8,3 +8,6 @@ CLAUDE.md
 planning.md
 dist/commands/debug*
 dist/commands/test-api*
+tests/
+docs/
+vitest.config.*

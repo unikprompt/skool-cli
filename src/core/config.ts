@@ -5,6 +5,11 @@ import { homedir } from "node:os";
 export const DATA_DIR =
   process.env.SKOOL_CLI_DATA_DIR || join(homedir(), ".skool-cli");
 
+/** Data directory resolved at call time (so tests and tools can redirect it) */
+export function getDataDir(): string {
+  return process.env.SKOOL_CLI_DATA_DIR || join(homedir(), ".skool-cli");
+}
+
 /** Directory for Playwright persistent browser context */
 export const BROWSER_DATA_DIR = join(DATA_DIR, "browser-data");
 
@@ -36,7 +41,7 @@ export const NPM_REGISTRY_URL = "https://registry.npmjs.org/skool-cli/latest";
 export const UPDATE_CHECK_DISABLED =
   process.env.SKOOL_CLI_NO_UPDATE_CHECK === "true";
 
-/** File to persist known members for watch-members */
+/** Legacy state file of watch-members/watch-pending up to 2.2.x (no longer written) */
 export const WATCH_STATE_FILE = join(DATA_DIR, "watch-members.json");
 
 /** File to store Telegram bot config */

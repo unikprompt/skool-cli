@@ -1,6 +1,6 @@
 {
   "name": "skool-cli",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "CLI and programmatic API for Skool.com automation — create lessons, posts, and manage communities via browser automation",
   "type": "module",
   "main": "dist/core/skool-client.js",
@@ -16,6 +16,7 @@
     }
   },
   "scripts": {
+    "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc",
     "test": "vitest run",
     "dev": "tsc --watch",

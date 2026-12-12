@@ -4,6 +4,7 @@ import { BrowserManager } from "./browser-manager.js";
 import { PageOps } from "./page-ops.js";
 import { SkoolApi, skoolDescToHtml } from "./skool-api.js";
 import { markdownToHtml, structuredContentToHtml } from "./html-generator.js";
+import type { PageFetch, SessionInfo } from "./page-fetch.js";
 import type {
   CreateCourseOptions,
   CreateLessonOptions,
@@ -1737,6 +1738,24 @@ export class SkoolClient {
     } catch {
       return { success: false, members: [] };
     }
+  }
+
+  /**
+   * Fetch a Skool page's __NEXT_DATA__ with the saved session, or a
+   * classified failure. Read-only. Used by the group watcher.
+   */
+  fetchPageData(url: string): Promise<PageFetch> {
+    return this.api.fetchPageData(url);
+  }
+
+  /** Whether Skool still accepts the saved session ("unknown" if the check could not be made). */
+  checkSessionStatus(): Promise<"valid" | "expired" | "unknown"> {
+    return this.api.checkSessionStatus();
+  }
+
+  /** When the saved session expires, if known. */
+  getSessionInfo(): SessionInfo {
+    return this.api.getSessionInfo();
   }
 
   /** Get pending membership requests (requires admin/moderator auth) */

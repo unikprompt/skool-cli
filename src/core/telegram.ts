@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { TELEGRAM_CONFIG_FILE } from "./config.js";
 
@@ -31,11 +31,16 @@ export function loadTelegramConfig(): TelegramConfig | null {
 export function saveTelegramConfig(botToken: string, chatId: string): void {
   const dir = dirname(TELEGRAM_CONFIG_FILE);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    TELEGRAM_CONFIG_FILE,
-    JSON.stringify({ botToken, chatId }, null, 2),
-    "utf-8"
-  );
+  writeFileSync(TELEGRAM_CONFIG_FILE, JSON.stringify({ botToken, chatId }, null, 2), {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
+  try {
+    // The mode above only applies to new files: tighten an existing one too
+    chmodSync(TELEGRAM_CONFIG_FILE, 0o600);
+  } catch {
+    // Not fatal (e.g. filesystems without permissions)
+  }
 }
 
 /** Send a message via Telegram Bot API */
@@ -51,27 +56,42 @@ export async function sendTelegramMessage(
     };
   }
 
-  try {
-    const url = `https://api.telegram.org/bot${cfg.botToken}/sendMessage`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: cfg.chatId,
-        text,
-        parse_mode: "HTML",
-      }),
-    });
+  const url = `https://api.telegram.org/bot${cfg.botToken}/sendMessage`;
+  const scrub = (text: string) => text.split(cfg.botToken).join("<token>");
 
-    if (!res.ok) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: cfg.chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      if (res.ok) return { success: true, message: "Message sent to Telegram" };
+
       const body = await res.text();
-      return { success: false, message: `Telegram API error: ${res.status} ${body}` };
+      // Rate limited: Telegram says how long to wait. Retry once if it is short.
+      if (res.status === 429 && attempt === 1) {
+        const wait = Number((body.match(/"retry_after"\s*:\s*(\d+)/) ?? [])[1] ?? 0);
+        if (wait > 0 && wait <= 20) {
+          await new Promise((r) => setTimeout(r, wait * 1000));
+          continue;
+        }
+      }
+      return { success: false, message: scrub(`Telegram API error: ${res.status} ${body.slice(0, 200)}`) };
+    } catch (error) {
+      if (attempt === 2) {
+        return { success: false, message: scrub(`Telegram error: ${(error as Error).message}`) };
+      }
     }
-
-    return { success: true, message: "Message sent to Telegram" };
-  } catch (error) {
-    return { success: false, message: `Telegram error: ${(error as Error).message}` };
   }
+  return { success: false, message: "Telegram error: no response" };
 }
 
 /** Format a new member notification for Telegram */

@@ -700,25 +700,56 @@ server.tool(
 
 server.tool(
   "skool_check_new_members",
-  "Check for new members in a Skool group (compares against last known snapshot)",
+  "Read the full member list now and report who is new since the watcher's last saved snapshot. Read-only: does not change the watcher's state or send alerts.",
   {
     group: z.string().describe("Skool group slug"),
   },
   async ({ group }) => {
-    const { checkOnce } = await import("../core/member-watcher.js");
-    const { newMembers, allMembers } = await checkOnce(client, group);
+    const { readMembers } = await import("../core/group-reader.js");
+    const { loadState } = await import("../core/watch-state.js");
+    const read = await readMembers((url) => client.fetchPageData(url), group, {
+      checkSession: () => client.checkSessionStatus(),
+    });
+    const state = loadState(group);
+    const known = state?.membersBaselinedAt ? state.members : null;
     return {
       content: [{
         type: "text",
         text: JSON.stringify({
-          totalMembers: allMembers.length,
-          newMembers: newMembers.map((m) => ({
-            id: m.id,
-            name: `${m.firstName} ${m.lastName}`.trim(),
-            username: m.name,
-            joinedAt: m.joinedAt,
-          })),
+          ok: read.ok,
+          complete: read.complete,
+          problem: read.problem,
+          totalMembers: read.items.length,
+          comparedAgainst: known ? state?.lastRunAt : "no watcher snapshot yet (run `skool watch`)",
+          newMembers: known
+            ? read.items
+                .filter((m) => !(m.id in known))
+                .map((m) => ({ id: m.id, name: m.name, username: m.handle, joinedAt: m.joinedAt }))
+            : [],
         }, null, 2),
+      }],
+    };
+  }
+);
+
+server.tool(
+  "skool_watch_status",
+  "Last snapshot saved by the group watcher (`skool watch`): members with tier and join date, pending requests, recorded departures and read health. Local state only, no network.",
+  {
+    group: z.string().describe("Skool group slug"),
+  },
+  async ({ group }) => {
+    const { loadState } = await import("../core/watch-state.js");
+    const { buildSnapshot } = await import("../core/watch-engine.js");
+    const state = loadState(group);
+    return {
+      content: [{
+        type: "text",
+        text: JSON.stringify(
+          state ? buildSnapshot(state, new Date()) : { group, status: "never_watched" },
+          null,
+          2
+        ),
       }],
     };
   }

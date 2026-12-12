@@ -108,8 +108,16 @@ program.addCommand(getChatMessagesCommand);
 program.addCommand(sendChatMessageCommand);
 
 // Watch
+import { watchCommand } from "./commands/watch.js";
+import { watchStatusCommand } from "./commands/watch-status.js";
+import { watchDoctorCommand } from "./commands/watch-doctor.js";
+import { watchServiceCommand } from "./commands/watch-service.js";
 import { watchMembersCommand } from "./commands/watch-members.js";
 import { watchPendingCommand } from "./commands/watch-pending.js";
+program.addCommand(watchCommand);
+program.addCommand(watchStatusCommand);
+program.addCommand(watchDoctorCommand);
+program.addCommand(watchServiceCommand);
 program.addCommand(watchMembersCommand);
 program.addCommand(watchPendingCommand);
 

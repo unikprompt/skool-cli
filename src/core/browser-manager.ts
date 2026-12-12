@@ -18,6 +18,7 @@ export class BrowserManager {
   private context: BrowserContext | null = null;
   private page: Page | null = null;
   private closing = false;
+  private handlersRegistered = false;
 
   /** Get (or create) the reusable page */
   async getPage(): Promise<Page> {
@@ -56,11 +57,15 @@ export class BrowserManager {
 
       this.context = await this.browser.newContext(contextOptions);
 
-      // Register cleanup handlers once
-      const cleanup = () => void this.close();
-      process.once("SIGTERM", cleanup);
-      process.once("SIGINT", cleanup);
-      process.once("exit", cleanup);
+      // Register cleanup handlers once per manager, even if the browser is
+      // relaunched many times (the watcher closes it after every pass)
+      if (!this.handlersRegistered) {
+        this.handlersRegistered = true;
+        const cleanup = () => void this.close();
+        process.on("SIGTERM", cleanup);
+        process.on("SIGINT", cleanup);
+        process.on("exit", cleanup);
+      }
     }
 
     if (!this.context) {

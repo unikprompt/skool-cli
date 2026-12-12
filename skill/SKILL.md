@@ -184,7 +184,7 @@ npx skool-cli get-leaderboard -g GROUP --period 7d --json
 ### Members
 
 ```bash
-# List members
+# List members (first page only; add --all for every page)
 npx skool-cli get-members -g GROUP
 
 # Search members
@@ -238,21 +238,42 @@ npx skool-cli get-chat-messages --channel CHANNEL_ID --json
 npx skool-cli send-chat-message --channel CHANNEL_ID -m "Your message here"
 ```
 
-### Watch Members (new member monitoring + Telegram alerts)
+### Watch a Group (pending requests, joins, departures + Telegram alerts)
+
+Read-only: the watcher never approves, declines, invites, removes or messages anyone.
 
 ```bash
-# Configure Telegram bot (one-time setup)
-npx skool-cli watch-members --setup-telegram
+# One-time setup (the user types the bot token themselves)
+npx skool-cli watch --setup-telegram
 
-# Watch for new members (polls every 5 minutes)
-npx skool-cli watch-members -g GROUP --interval 5m
+# Check that the group can be watched (prints counts only, never names)
+npx skool-cli watch-doctor -g GROUP
 
-# Watch with JSON output (for piping to other tools)
-npx skool-cli watch-members -g GROUP --interval 5m --json
+# One pass (first pass = baseline). Use --lang es for Spanish alerts
+npx skool-cli watch -g GROUP --once --lang es
 
-# Watch with optional welcome DM
-npx skool-cli watch-members -g GROUP --interval 5m --welcome "Hey #NAME#, welcome!"
+# Foreground loop
+npx skool-cli watch -g GROUP --interval 5m
+
+# Unattended on macOS (LaunchAgent). `print` shows the plist without installing
+npx skool-cli watch-service print -g GROUP --lang es --daily-summary 9
+npx skool-cli watch-service install -g GROUP --interval 5m --lang es --daily-summary 9
+npx skool-cli watch-service status -g GROUP
+npx skool-cli watch-service uninstall -g GROUP
+
+# Stable JSON for other programs: members with tier and join date, pending, departures, read health
+npx skool-cli watch-status -g GROUP --json     # last saved snapshot, no network
+npx skool-cli watch -g GROUP --once --json     # run a pass now and print snapshot + events
+
+# Find which field (if any) carries the member tier: names and shapes only, no values
+npx skool-cli watch-doctor -g GROUP --probe
 ```
+
+Notes:
+- A departure is announced only after the member is missing from two complete reads in a row.
+- `tier` is `null` and `tiers.available` is `false` until a tier field is configured in `~/.skool-cli/watch/GROUP.config.json` (see README "Tiers"). Never infer a tier from anything else.
+- When reporting on a real group, give counts, not member names.
+- Logs: `~/.skool-cli/logs/watch-GROUP.log`.
 
 ## Content Format
 

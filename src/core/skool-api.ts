@@ -8,10 +8,26 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserManager } from "./browser-manager.js";
-import { DATA_DIR } from "./config.js";
+import { DATA_DIR, DEFAULT_TIMEOUT } from "./config.js";
+import {
+  classifyPageResponse,
+  sessionInfoFromAuthState,
+  type PageFetch,
+  type SessionInfo,
+} from "./page-fetch.js";
 
 const API_BASE = "https://api2.skool.com";
 const AUTH_STATE_PATH = join(DATA_DIR, "auth-state.json");
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/** Describe a fetch failure without leaking request details. */
+function describeNetworkError(error: unknown): string {
+  const e = error as { name?: string; message?: string; cause?: { code?: string } };
+  if (e?.name === "TimeoutError" || e?.name === "AbortError") return "Timed out waiting for Skool";
+  const code = e?.cause?.code ? ` (${e.cause.code})` : "";
+  return `Network error${code}`;
+}
 
 /**
  * Convert HTML to Skool's TipTap JSON desc format.
@@ -329,6 +345,9 @@ function stripTags(html: string): string {
 }
 
 export class SkoolApi {
+  /** Last time a browser-based firewall token refresh failed (ms since epoch) */
+  private wafRefreshFailedAt = 0;
+
   constructor(private browser: BrowserManager) {}
 
   /** Read auth cookies from saved state file (no browser needed) */
@@ -365,37 +384,110 @@ export class SkoolApi {
    * Fetch a Skool page and extract __NEXT_DATA__ via HTTP.
    * Uses saved cookies (file-based). If WAF blocks the request,
    * refreshes the WAF token via Playwright and retries once.
+   *
+   * Returns null on any failure. Use fetchPageData() to know why.
    */
   async fetchNextData(url: string): Promise<Record<string, unknown> | null> {
-    const attemptFetch = async (): Promise<{ ok: boolean; html: string }> => {
-      const cookies = this.loadCookiesFromFile();
-      const res = await fetch(url, {
-        headers: {
-          Cookie: cookies,
-          "User-Agent":
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-      });
-      return { ok: res.status === 200, html: await res.text() };
+    const result = await this.fetchPageData(url);
+    return result.ok ? result.data : null;
+  }
+
+  /**
+   * Fetch a Skool page and return its __NEXT_DATA__ payload, or a
+   * classified failure (no session, firewall, network, changed page).
+   * Never throws.
+   */
+  async fetchPageData(url: string): Promise<PageFetch> {
+    const attempt = async (): Promise<PageFetch> => {
+      let cookies: string;
+      try {
+        cookies = this.loadCookiesFromFile();
+      } catch {
+        return { ok: false, kind: "no_session", detail: "No saved Skool session. Run: skool login" };
+      }
+      try {
+        const res = await fetch(url, {
+          headers: {
+            Cookie: cookies,
+            "User-Agent": BROWSER_USER_AGENT,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          },
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
+        });
+        return classifyPageResponse({
+          status: res.status,
+          html: await res.text(),
+          finalUrl: res.url || url,
+          wafAction: res.headers.get("x-amzn-waf-action"),
+        });
+      } catch (error) {
+        return { ok: false, kind: "network", detail: describeNetworkError(error) };
+      }
     };
 
-    // First attempt with saved cookies
-    let result = await attemptFetch();
+    let result = await attempt();
 
-    // If WAF blocked, refresh token and retry
-    if (!result.ok) {
-      await this.refreshWafToken();
-      result = await attemptFetch();
+    // Firewall challenge or odd status: refresh the WAF token in a real
+    // browser and retry once. Skip if a refresh just failed, so a pass that
+    // reads several pages does not relaunch the browser for each one.
+    const retriable =
+      !result.ok && (result.kind === "blocked" || result.kind === "http_error") && result.status !== 404;
+    if (retriable && Date.now() - this.wafRefreshFailedAt > 60_000) {
+      try {
+        await this.refreshWafToken();
+        result = await attempt();
+      } catch (error) {
+        this.wafRefreshFailedAt = Date.now();
+        if (!result.ok) {
+          result = {
+            ...result,
+            detail: `${result.detail}; browser refresh failed: ${(error as Error).message.split("\n")[0]}`,
+          };
+        }
+      }
     }
+    return result;
+  }
 
-    if (!result.ok) return null;
+  /**
+   * Ask Skool's API whether the saved session is still accepted.
+   * Uses file cookies only (no browser). "unknown" means the check itself
+   * could not be made (offline, firewall), so nothing can be concluded.
+   */
+  async checkSessionStatus(): Promise<"valid" | "expired" | "unknown"> {
+    let cookies: string;
+    try {
+      cookies = this.loadCookiesFromFile();
+    } catch {
+      return "expired";
+    }
+    try {
+      const res = await fetch(`${API_BASE}/self`, {
+        headers: {
+          Cookie: cookies,
+          Accept: "application/json",
+          "User-Agent": BROWSER_USER_AGENT,
+          Origin: "https://www.skool.com",
+          Referer: "https://www.skool.com/",
+        },
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
+      });
+      if (res.status === 200) return "valid";
+      if (res.status === 401) return "expired";
+      return "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
 
-    const match = result.html.match(
-      /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/
-    );
-    if (!match) return null;
-    return JSON.parse(match[1]) as Record<string, unknown>;
+  /** When the saved session expires (expiry metadata only, never the cookie value). */
+  getSessionInfo(): SessionInfo {
+    try {
+      if (!existsSync(AUTH_STATE_PATH)) return { hasAuthCookie: false, expiresAt: null };
+      return sessionInfoFromAuthState(JSON.parse(readFileSync(AUTH_STATE_PATH, "utf-8")));
+    } catch {
+      return { hasAuthCookie: false, expiresAt: null };
+    }
   }
 
   /** Make an authenticated API request */
