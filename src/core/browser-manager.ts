@@ -1,7 +1,12 @@
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { mkdirSync, existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, HEADLESS, DEFAULT_TIMEOUT } from "./config.js";
+import {
+  ensurePrivateDirectory,
+  ensurePrivateFile,
+  writePrivateFile,
+} from "./file-security.js";
 
 /** Path to saved auth state (cookies + localStorage) */
 const AUTH_STATE_PATH = join(DATA_DIR, "auth-state.json");
@@ -33,9 +38,7 @@ export class BrowserManager {
     }
 
     // Ensure data dir exists
-    if (!existsSync(DATA_DIR)) {
-      mkdirSync(DATA_DIR, { recursive: true });
-    }
+    ensurePrivateDirectory(DATA_DIR);
 
     if (!this.browser) {
       this.browser = await chromium.launch({
@@ -54,6 +57,7 @@ export class BrowserManager {
       };
 
       if (!this.clean && existsSync(AUTH_STATE_PATH)) {
+        ensurePrivateFile(AUTH_STATE_PATH);
         contextOptions.storageState = AUTH_STATE_PATH;
       }
 
@@ -104,14 +108,12 @@ export class BrowserManager {
   async saveAuthState(): Promise<void> {
     if (!this.context) return;
 
-    if (!existsSync(DATA_DIR)) {
-      mkdirSync(DATA_DIR, { recursive: true });
-    }
-
+    // Written whole under another name, private from the first byte, then swapped in
     const state = await this.context.storageState();
     const tmp = `${AUTH_STATE_PATH}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state), { encoding: "utf-8", mode: 0o600 });
+    writePrivateFile(tmp, JSON.stringify(state));
     renameSync(tmp, AUTH_STATE_PATH);
+    ensurePrivateFile(AUTH_STATE_PATH);
     // What is on disk is this browser's session now
     this.clean = false;
   }
