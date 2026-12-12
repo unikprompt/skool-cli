@@ -171,10 +171,13 @@ describe("messages", () => {
   });
 
   it("describes a departure with tier and dates", () => {
+    // The message shows the date in the reader's own time zone, so the test
+    // builds the instant from local time: noon on 1 December wherever it runs
+    const joinedAt = new Date(2026, 11, 1, 12, 0, 0).toISOString();
     const text = formatEvent(
       {
         type: "member_left",
-        member: { id: "m1", handle: "persona-1", name: "Persona Uno", tier: "vip", joinedAt: "2026-12-01T00:00:00.000Z", leftDetectedAt: "2026-12-14T12:00:00.000Z" },
+        member: { id: "m1", handle: "persona-1", name: "Persona Uno", tier: "vip", joinedAt, leftDetectedAt: "2026-12-14T12:00:00.000Z" },
         missingSince: "2026-12-14T11:55:00.000Z",
       },
       ctx
