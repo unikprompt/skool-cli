@@ -270,7 +270,7 @@ npx skool-cli inbox-done ITEM_ID -g GROUP
 Rules:
 - Run `inbox` at most every 15 minutes. Never in a loop, never two at once.
 - Check `status` first. On `failed`, report `error.code` (`session_expired`, `blocked`, `rate_limited`, `structure_changed`, ...) and follow `error.hint`. Never treat a failed read as an empty inbox, and never invent content.
-- Never publish without the owner's approval of that exact text. Show them the dry run.
+- Never publish without the owner's approval of that exact text. Show them the dry run. If the owner sends back an edited text, that text is the approved one: preview it again unchanged and publish it with the new fingerprint.
 - On `unknown_outcome` do not resend: read the conversation with `thread` first.
 - `session_expired` / `no_session`: the owner runs `skool login` themselves. Do not ask for the password.
 - When reporting on a real group to anyone but the owner, give counts, not names or texts.

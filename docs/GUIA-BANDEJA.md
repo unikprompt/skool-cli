@@ -2,7 +2,9 @@
 
 Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.0 o posterior). Qué llamar, qué devuelve y qué hacer con cada error.
 
-**Regla de oro.** Leer se puede siempre. Publicar, solo cuando Mario aprobó ese texto exacto. Si algo falla, se informa con su código: nunca se inventa contenido ni se da por vacía una bandeja que no se pudo leer.
+**Regla de oro.** Leer se puede siempre. Publicar, solo el texto exacto que Mario aprobó, y una sola vez. Si algo falla, se informa con su código: nunca se inventa contenido ni se da por vacía una bandeja que no se pudo leer.
+
+**Cómo trabaja Mario (decidido el 12 de diciembre de 2026).** El agente le presenta cada propuesta por Telegram. Mario la aprueba, la modifica o la deniega, y el agente publica. Sin respuesta de Mario no se publica nada.
 
 ## 1. Qué llamar
 
@@ -23,11 +25,14 @@ Para el agente que atiende la comunidad con `skool-cli` (versión 2.4.0 o poster
 1. Llama a `inbox` cada 15 a 30 minutos. No más seguido.
 2. Mira `status` (sección 4). Si es `failed`, `locked` o `state_error`, informa a Mario con `error.code` y para.
 3. Por cada elemento de `items`, redacta un borrador usando su `context`. Si necesitas más contexto, lee la conversación con `thread`.
-4. Pide la vista previa (`--dry-run`) y envía a Mario el texto tal cual sale en `request.body.metadata.content`, con el enlace `target.url`.
-5. Según lo que diga Mario:
-   - **Sí, publícalo** (solo si el servidor arrancó con respuesta permitida): llama a `reply` con el mismo texto y la `confirm` de la vista previa. Si el texto cambió, la huella ya no coincide y no se publica nada: vuelve a previsualizar y a pedir el sí.
-   - **Lo publico yo**: Mario copia y pega. Tú marcas el elemento con `inbox-done`.
-   - **No respondas**: marca el elemento con `inbox-done`.
+4. Pide la vista previa (`--dry-run`) y envía la propuesta a Mario: el texto tal cual sale en `request.body.metadata.content`, a quién responde y el enlace `target.url`. Una propuesta por elemento.
+5. Según lo que responda Mario:
+   - **Aprueba**: llama a `reply` con el mismo texto y la `confirm` de esa vista previa. Si `sent` es `true`, confírmale con `comment.url`. El elemento queda marcado como atendido solo.
+   - **Modifica**: el texto que Mario devuelve es el aprobado. Pide una vista previa nueva con ese texto, sin cambiarle nada, y publícalo con la `confirm` nueva. No hace falta volver a preguntarle. Si tú necesitas tocar algo de su texto, eso es una propuesta nueva y vuelve a pasar por él.
+   - **Deniega**: no publiques. Marca el elemento con `inbox-done`.
+   - **No responde**: no publiques. El elemento sigue esperando; no insistas más de una vez.
+   - Si `reply` devuelve `confirm_mismatch`, lo que se iba a enviar ya no es lo que Mario vio: no se publicó nada. Previsualiza de nuevo y vuelve a presentárselo.
+   - Si devuelve cualquier otro error, díselo con el código (sección 4). No lo intentes por otra vía.
 6. Lo que no marques sigue saliendo en la próxima llamada. No se entrega dos veces como nuevo (`counts.new` cuenta solo lo que apareció en esta pasada) y no se pierde si el proceso se reinicia.
 
 Los mensajes privados llegan en la bandeja (`type: "dm"`) pero no se contestan con `reply`: los contesta Mario.
@@ -150,11 +155,13 @@ El programa ya va despacio por su cuenta: una petición a la vez, 1,5 segundos e
 ## 6. Modos del servidor MCP
 
 ```jsonc
-// Solo lectura: las herramientas que escriben no existen. Así arranca el agente.
-{ "command": "skool-mcp-server", "args": ["--read-only"] }
-
-// Lectura y, además, publicar un comentario aprobado. Nada más que escriba.
+// El modo para atender la comunidad: lectura y, además, publicar un comentario aprobado.
+// Nada más que escriba existe.
 { "command": "skool-mcp-server", "args": ["--read-only", "--allow-reply"] }
+
+// Solo lectura: tampoco existe la herramienta de publicar. Para el primer pase real,
+// o si Mario quiere volver a copiar y pegar él mismo.
+{ "command": "skool-mcp-server", "args": ["--read-only"] }
 ```
 
 También con `SKOOL_MCP_READ_ONLY=1` y `SKOOL_MCP_ALLOW_REPLY=1`. Sin `--read-only` el servidor expone todas las herramientas, incluidas las de crear, editar y borrar: no lo uses así para atender la comunidad.
@@ -184,3 +191,5 @@ skool inbox -g GRUPO --json        # primera pasada: toma el punto de partida
 ```
 
 Si `inbox-doctor` marca `FAIL` en algo, esa parte no funciona todavía y hay que ajustarla. La lista de supuestos sin verificar está en `docs/INBOX.md`.
+
+Publicar tampoco se ha probado de verdad. El primer comentario que Mario apruebe es la prueba: después de enviarlo, lee la conversación con `thread` y comprueba que está, una sola vez y en el sitio correcto. Si no está o `reply` dio error, avisa a Mario y no publiques más hasta que se revise.
