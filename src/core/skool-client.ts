@@ -4,6 +4,7 @@ import { BrowserManager } from "./browser-manager.js";
 import { PageOps } from "./page-ops.js";
 import { SkoolApi, skoolDescToHtml } from "./skool-api.js";
 import { markdownToHtml, structuredContentToHtml } from "./html-generator.js";
+import type { ApiResult } from "./api-fetch.js";
 import type { PageFetch, SessionInfo } from "./page-fetch.js";
 import type {
   CreateCourseOptions,
@@ -1756,6 +1757,21 @@ export class SkoolClient {
   /** When the saved session expires, if known. */
   getSessionInfo(): SessionInfo {
     return this.api.getSessionInfo();
+  }
+
+  /** The user id of the account that owns the saved session (no network). */
+  getSelfId(): string | null {
+    return this.api.getSelfId();
+  }
+
+  /** Read from Skool's JSON API with the saved session, classified. Never throws. */
+  apiGet(path: string): Promise<ApiResult> {
+    return this.api.apiGet(path);
+  }
+
+  /** Write to Skool's JSON API with the saved session, classified. Only `skool reply` uses it. */
+  apiPost(path: string, body: Record<string, unknown>): Promise<ApiResult> {
+    return this.api.apiPost(path, body);
   }
 
   /** Get pending membership requests (requires admin/moderator auth) */

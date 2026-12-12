@@ -4,7 +4,7 @@ Pasos para dejar el vigía corriendo solo en tu Mac. Grupo: `goldfx-digger-ea-27
 
 El vigía solo lee y avisa. No aprueba, no rechaza, no invita y no expulsa a nadie.
 
-## 1. Poner la versión 2.3.0 en la Mac
+## 1. Poner la versión en la Mac
 
 Mientras no esté publicada en npm, se instala desde el repositorio:
 
@@ -14,7 +14,7 @@ git fetch origin claude/optimistic-bell-tajhac
 git checkout claude/optimistic-bell-tajhac
 npm ci && npm run build
 npm install -g .
-skool --version        # debe decir 2.3.0
+skool --version        # debe decir 2.4.0 o posterior
 npx playwright install chromium
 ```
 

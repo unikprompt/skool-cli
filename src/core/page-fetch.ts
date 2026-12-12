@@ -145,3 +145,29 @@ export function sessionInfoFromAuthState(authState: unknown): SessionInfo {
     expiresAt: candidates.length > 0 ? new Date(Math.min(...candidates)) : null,
   };
 }
+
+/**
+ * The user id of the account that owns the saved session, read from the
+ * session token's payload. Only the id leaves this function, never the
+ * token.
+ */
+export function selfIdFromAuthState(authState: unknown): string | null {
+  const cookies = (authState as { cookies?: unknown } | null)?.cookies;
+  if (!Array.isArray(cookies)) return null;
+  const auth = cookies.find(
+    (c) => c && typeof c === "object" && (c as { name?: unknown }).name === "auth_token"
+  ) as { value?: unknown } | undefined;
+  if (!auth || typeof auth.value !== "string") return null;
+  const parts = auth.value.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8")) as Record<string, unknown>;
+    for (const key of ["user_id", "userId", "sub", "id"]) {
+      const v = payload[key];
+      if (typeof v === "string" && /^[a-f0-9]{32}$/.test(v)) return v;
+    }
+  } catch {
+    // Not a token we can read
+  }
+  return null;
+}

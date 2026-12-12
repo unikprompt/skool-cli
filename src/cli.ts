@@ -121,6 +121,17 @@ program.addCommand(watchServiceCommand);
 program.addCommand(watchMembersCommand);
 program.addCommand(watchPendingCommand);
 
+// Inbox, conversations and replies
+import { inboxCommand, inboxDoneCommand } from "./commands/inbox.js";
+import { inboxDoctorCommand } from "./commands/inbox-doctor.js";
+import { threadCommand } from "./commands/thread.js";
+import { replyCommand } from "./commands/reply.js";
+program.addCommand(inboxCommand);
+program.addCommand(inboxDoneCommand);
+program.addCommand(inboxDoctorCommand);
+program.addCommand(threadCommand);
+program.addCommand(replyCommand);
+
 program.parse();
 
 checkForUpdate(pkg.version).catch(() => {});

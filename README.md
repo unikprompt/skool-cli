@@ -12,7 +12,7 @@ npx playwright install chromium
 skool login --email you@email.com --password yourpass
 ```
 
-## Commands (42)
+## Commands (47)
 
 ### Authentication
 
@@ -149,6 +149,46 @@ skool get-chat-messages --channel CHANNEL_ID --json
 # Send a message
 skool send-chat-message --channel CHANNEL_ID -m "Hey!"
 ```
+
+### Inbox, Conversations and Replies
+
+For an assistant that attends a community: see what is new with its context, and answer only what the owner approved.
+
+```bash
+# Check that the group can be read (prints counts and field names only, never names or texts)
+skool inbox-doctor -g my-community
+
+# Everything new since last time. The first run only takes the starting point
+# (add --since 24h to start from a day back)
+skool inbox -g my-community --json
+
+# What is waiting, without touching Skool
+skool inbox -g my-community --json --no-fetch
+
+# A whole conversation: the post with every comment and reply, in order
+skool thread https://www.skool.com/my-community/some-post -g my-community --json
+
+# See exactly what would be sent. Sends nothing.
+skool reply -g my-community --item comment:0f3c... --text "Thanks for asking!" --dry-run
+
+# Publish exactly that (the fingerprint comes from the dry run)
+skool reply -g my-community --item comment:0f3c... --text "Thanks for asking!" --confirm 3fa9c2d17b0e
+
+# Comment on a post, or reply to a comment, without going through the inbox
+skool reply -g my-community --post some-post --text "Welcome!"
+skool reply -g my-community --post some-post --to COMMENT_ID --text "Good point"
+
+# Mark items as handled (local only)
+skool inbox-done comment:0f3c... -g my-community
+```
+
+- **`skool inbox`** returns, in one stable JSON document, new posts, new comments on any post, replies and mentions to you, and new private messages. Each item has `id`, `type`, `author`, `text`, `url`, `createdAt` and the `context` needed to answer (post title, the comment it answers, earlier comments of the thread). Items stay in the list until marked with `inbox-done`: nothing is delivered twice as new, and nothing is lost if the process restarts.
+- **Read commands never write.** Only `skool reply` without `--dry-run` writes, and it writes one comment per call. It refuses to send the same text to the same place twice, and if the connection drops mid-send it reports `unknown_outcome` instead of retrying.
+- **Gentle on the account:** one request at a time, 1.5 s apart, at most 40 per run; what does not fit is read on the next run. Run it every 15 to 30 minutes, not in a loop.
+- **Errors have codes** (`session_expired`, `blocked`, `rate_limited`, `structure_changed`, `partial`, ...) with a hint, so a caller can report instead of guessing. Exit codes: `0` ok, `1` bad call, `2` could not read, `3` not published.
+- Private messages are delivered in the inbox but are not answered by `skool reply`.
+
+> **Before you use this:** Skool's terms and platform policy forbid automated access and bot posting. This tool keeps the load low and never publishes without an explicit command, but that does not make it permitted; the account owner takes that decision. It was also built without access to the live site: run `skool inbox-doctor` first. Details and the list of unverified assumptions: [docs/INBOX.md](docs/INBOX.md). Guide for the agent, in Spanish: [docs/GUIA-BANDEJA.md](docs/GUIA-BANDEJA.md).
 
 ### Watch a Group (Telegram Alerts)
 
@@ -404,6 +444,8 @@ await client.close();
 | `SKOOL_TELEGRAM_BOT_TOKEN` | Telegram bot token (alternative to --setup-telegram; not visible to a LaunchAgent) |
 | `SKOOL_TELEGRAM_CHAT_ID` | Telegram chat ID (alternative to --setup-telegram) |
 | `SKOOL_WATCH_LANG` | Default language of watcher alerts: `es` or `en` (default `en`) |
+| `SKOOL_MCP_READ_ONLY` | `1`: the MCP server registers only tools that read (same as `--read-only`) |
+| `SKOOL_MCP_ALLOW_REPLY` | `1`: with read-only, also register `skool_reply` (same as `--allow-reply`) |
 
 ## Use as Claude Code Skill
 
@@ -419,11 +461,19 @@ curl -o .claude/skills/skool-cli/SKILL.md https://raw.githubusercontent.com/unik
   "mcpServers": {
     "skool": {
       "command": "npx",
-      "args": ["-y", "skool-cli", "skool-mcp-server"]
+      "args": ["-y", "-p", "skool-cli", "skool-mcp-server", "--read-only"]
     }
   }
 }
 ```
+
+| Mode | Tools |
+|------|-------|
+| `skool-mcp-server --read-only` | Only tools that read (inbox, conversations, reply preview, lists). **Writing tools do not exist**, so they cannot be called by mistake |
+| `skool-mcp-server --read-only --allow-reply` | The same, plus `skool_reply` (publish one comment). Nothing else that writes |
+| `skool-mcp-server` | Every tool, including create, edit and delete |
+
+Also `SKOOL_MCP_READ_ONLY=1` and `SKOOL_MCP_ALLOW_REPLY=1`. Inbox tools: `skool_inbox`, `skool_inbox_done`, `skool_thread`, `skool_reply_preview` and `skool_reply`. `skool_reply` requires the `confirm` value returned by `skool_reply_preview` for the same text and place, so what is published is what was previewed.
 
 ## Learn More
 

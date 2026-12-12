@@ -5,7 +5,7 @@ description: Automate Skool.com classroom and community management via CLI comma
 
 # skool-cli Skill
 
-Automates Skool.com via `npx skool-cli` commands. No MCP server needed, all operations run via bash.
+Automates Skool.com via `npx skool-cli` commands. No MCP server needed, all operations run via bash. (An MCP server is also included: `skool-mcp-server --read-only`.)
 
 ## Prerequisites
 
@@ -237,6 +237,45 @@ npx skool-cli get-chat-messages --channel CHANNEL_ID --json
 # Send a message
 npx skool-cli send-chat-message --channel CHANNEL_ID -m "Your message here"
 ```
+
+### Inbox, Conversations and Replies (attending a community)
+
+Read commands never write. Only `reply` without `--dry-run` publishes, one comment per call, and only after the owner approved that exact text.
+
+```bash
+# Check that the group can be read (counts and field names only)
+npx skool-cli inbox-doctor -g GROUP
+
+# Everything new since last time, as stable JSON. Items stay until marked done.
+npx skool-cli inbox -g GROUP --json
+npx skool-cli inbox -g GROUP --json --no-fetch       # list what is waiting, no network
+
+# A whole conversation, in reading order
+npx skool-cli thread POST_URL_OR_SLUG -g GROUP --json
+
+# Preview an answer: prints the exact request and a `confirm` fingerprint, sends nothing
+npx skool-cli reply -g GROUP --item ITEM_ID --text "..." --dry-run --json
+
+# Publish exactly what was previewed
+npx skool-cli reply -g GROUP --item ITEM_ID --text "..." --confirm FINGERPRINT --json
+
+# Without the inbox: comment on a post, or reply to a comment
+npx skool-cli reply -g GROUP --post POST --text "..."
+npx skool-cli reply -g GROUP --post POST --to COMMENT_ID --text "..."
+
+# Mark as handled (local only)
+npx skool-cli inbox-done ITEM_ID -g GROUP
+```
+
+Rules:
+- Run `inbox` at most every 15 minutes. Never in a loop, never two at once.
+- Check `status` first. On `failed`, report `error.code` (`session_expired`, `blocked`, `rate_limited`, `structure_changed`, ...) and follow `error.hint`. Never treat a failed read as an empty inbox, and never invent content.
+- Never publish without the owner's approval of that exact text. Show them the dry run.
+- On `unknown_outcome` do not resend: read the conversation with `thread` first.
+- `session_expired` / `no_session`: the owner runs `skool login` themselves. Do not ask for the password.
+- When reporting on a real group to anyone but the owner, give counts, not names or texts.
+- MCP: start the server with `--read-only` (writing tools do not exist). `--read-only --allow-reply` adds only `skool_reply`.
+- Full guide (Spanish): `docs/GUIA-BANDEJA.md`.
 
 ### Watch a Group (pending requests, joins, departures + Telegram alerts)
 

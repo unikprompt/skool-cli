@@ -17,7 +17,7 @@ import {
   unlinkSync,
   chmodSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hostname } from "node:os";
 import { getDataDir } from "./config.js";
 import type { ReadProblem } from "./group-reader.js";
@@ -260,9 +260,13 @@ function pidAlive(pid: number): boolean {
 
 /** Try to take the per-group lock. Returns a release function, or null if another pass is running. */
 export function acquireLock(group: string, now: Date = new Date()): (() => void) | null {
-  const dir = watchDir();
+  return acquireLockFile(lockPath(group), now);
+}
+
+/** Same lock, for any lock file (the inbox keeps its own, next to its state). */
+export function acquireLockFile(path: string, now: Date = new Date()): (() => void) | null {
+  const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const path = lockPath(group);
 
   if (existsSync(path)) {
     try {

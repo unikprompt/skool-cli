@@ -9,8 +9,10 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserManager } from "./browser-manager.js";
 import { DATA_DIR, DEFAULT_TIMEOUT } from "./config.js";
+import { classifyApiResponse, type ApiResult } from "./api-fetch.js";
 import {
   classifyPageResponse,
+  selfIdFromAuthState,
   sessionInfoFromAuthState,
   type PageFetch,
   type SessionInfo,
@@ -500,6 +502,92 @@ export class SkoolApi {
     } catch {
       return { hasAuthCookie: false, expiresAt: null };
     }
+  }
+
+  /** The user id of the account that owns the saved session (no network; only the id is read). */
+  getSelfId(): string | null {
+    try {
+      if (!existsSync(AUTH_STATE_PATH)) return null;
+      return selfIdFromAuthState(JSON.parse(readFileSync(AUTH_STATE_PATH, "utf-8")));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * One request to Skool's JSON API with the saved session (file cookies,
+   * no browser), classified. Never throws. If the firewall challenges the
+   * request, the firewall token is refreshed once and the request retried:
+   * a challenged request was not processed, so retrying it is safe.
+   */
+  private async apiCall(method: "GET" | "POST", path: string, body?: Record<string, unknown>): Promise<ApiResult> {
+    const attempt = async (): Promise<ApiResult> => {
+      if (!existsSync(AUTH_STATE_PATH)) {
+        return { ok: false, kind: "no_session", detail: "No saved Skool session. Run: skool login" };
+      }
+      let cookies: string;
+      try {
+        cookies = this.loadCookiesFromFile();
+      } catch {
+        return { ok: false, kind: "network", detail: "The saved session file could not be read" };
+      }
+      try {
+        const res = await fetch(`${API_BASE}${path}`, {
+          method,
+          headers: {
+            Cookie: cookies,
+            Accept: "application/json",
+            ...(body ? { "Content-Type": "application/json" } : {}),
+            "User-Agent": BROWSER_USER_AGENT,
+            Origin: "https://www.skool.com",
+            Referer: "https://www.skool.com/",
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
+        });
+        return classifyApiResponse({
+          status: res.status,
+          text: await res.text(),
+          wafAction: res.headers.get("x-amzn-waf-action"),
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          kind: "network",
+          detail:
+            method === "POST"
+              ? `${describeNetworkError(error)}. The request may or may not have reached Skool: check before sending it again`
+              : describeNetworkError(error),
+        };
+      }
+    };
+
+    let result = await attempt();
+    if (!result.ok && result.kind === "blocked" && Date.now() - this.wafRefreshFailedAt > 60_000) {
+      try {
+        await this.refreshWafToken();
+        result = await attempt();
+      } catch (error) {
+        this.wafRefreshFailedAt = Date.now();
+        if (!result.ok) {
+          result = {
+            ...result,
+            detail: `${result.detail}; browser refresh failed: ${(error as Error).message.split("\n")[0]}`,
+          };
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Read from Skool's JSON API with the saved session. Never throws. */
+  apiGet(path: string): Promise<ApiResult> {
+    return this.apiCall("GET", path);
+  }
+
+  /** Write to Skool's JSON API with the saved session. Never throws. Only `skool reply` uses it. */
+  apiPost(path: string, body: Record<string, unknown>): Promise<ApiResult> {
+    return this.apiCall("POST", path, body);
   }
 
   /** Make an authenticated API request */

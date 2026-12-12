@@ -457,7 +457,11 @@ const LOG_MAX_BYTES = 2 * 1024 * 1024;
 
 /** Logger that appends timestamped lines to the group's log file, rotating at 2 MB. */
 export function createFileLogger(group: string, echo?: (line: string) => void): (message: string) => void {
-  const path = logPath(group);
+  return createLogger(logPath(group), echo);
+}
+
+/** A logger that appends to any file (rotated at 2 MB). Never throws. */
+export function createLogger(path: string, echo?: (line: string) => void): (message: string) => void {
   return (message: string) => {
     const line = `${new Date().toISOString()} ${message}`;
     try {
